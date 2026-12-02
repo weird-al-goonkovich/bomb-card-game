@@ -1,0 +1,8 @@
+node_modules
+**/node_modules
+**/dist
+client/android
+desktop/release
+.git
+.env
+.env.*

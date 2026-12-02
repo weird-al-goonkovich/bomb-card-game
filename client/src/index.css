@@ -1,0 +1,108 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  image-rendering: pixelated;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100vh;
+  background-color: #09090d;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 16px 16px;
+  font-family: 'VT323', 'Silkscreen', monospace;
+  overflow-x: hidden;
+}
+
+.font-pixel {
+  font-family: 'Press Start 2P', monospace;
+}
+
+.font-retro {
+  font-family: 'VT323', 'Silkscreen', monospace;
+}
+
+/* Crisp stepped 8-bit pixel borders */
+.pixel-panel {
+  background-color: #14141c;
+  border: 3px solid #2b2b3d;
+  box-shadow:
+    inset 0 0 0 2px #09090d,
+    4px 4px 0 0 #000000;
+}
+
+.pixel-card {
+  background-color: #101016;
+  border: 3px solid var(--card-accent, #00f0ff);
+  box-shadow:
+    inset 0 0 0 2px #09090d,
+    0 0 12px color-mix(in srgb, var(--card-accent, #00f0ff) 35%, transparent),
+    4px 4px 0 0 #000000;
+}
+
+.pixel-card:hover {
+  box-shadow:
+    inset 0 0 0 2px #09090d,
+    0 0 22px color-mix(in srgb, var(--card-accent, #00f0ff) 75%, transparent),
+    4px 4px 0 0 #000000;
+}
+
+.pixel-btn {
+  font-family: 'Press Start 2P', monospace;
+  border: 3px solid currentColor;
+  box-shadow:
+    inset -3px -3px 0 0 rgba(0, 0, 0, 0.45),
+    inset 3px 3px 0 0 rgba(255, 255, 255, 0.14),
+    3px 3px 0 0 #000000;
+  transition: transform 80ms steps(2), filter 80ms steps(2);
+  cursor: pointer;
+}
+
+.pixel-btn:hover:not(:disabled) {
+  filter: brightness(1.15);
+  transform: translate(-1px, -1px);
+}
+
+.pixel-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow:
+    inset 2px 2px 0 0 rgba(0, 0, 0, 0.5),
+    1px 1px 0 0 #000000;
+}
+
+.pixel-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Custom thin pixel scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #09090d;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2b2b3d;
+  border: 1px solid #09090d;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #00f0ff;
+}
