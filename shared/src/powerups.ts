@@ -6,10 +6,10 @@ export const ALL_POWER_UP_IDS = [
   'CARD_SHARK',
   'SCAVENGER',
   'RESET_ANCHOR',
-  'SAFE_HANDS',
+  'QUICK_DRAW',
   'CHAIN_REACTION',
   'UNBREAKABLE_PRISM',
-  'HOT_POTATO',
+  'SHORT_FUSE',
   'REVERSE_ENGINE',
   'OVERCLOCK',
   'MIMIC',
@@ -55,7 +55,7 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#FF2A55',
     oneUse: true,
     description:
-      '1-USE: If you fail to stop a BOMB, survive instead, shuffle that BOMB into the draw pile, and permanently exile BLAST VEST.',
+      '1-USE: If you fail to stop a played BOMB, survive instead, shuffle that BOMB into the draw pile, and permanently exile BLAST VEST.',
     callout: 'SAVED!',
   },
   BOMB_RADAR: {
@@ -63,11 +63,11 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     name: 'BOMB RADAR',
     shortName: 'RADAR',
     rarity: 'RARE',
-    color: '#FF2A55',
+    color: '#FFD700',
     oneUse: false,
     description:
-      'Privately pulses crimson on your turn whenever the top card of the draw pile is a BOMB.',
-    callout: 'RADAR!',
+      'Privately pulses gold-crimson on your turn whenever the top card of the draw pile is a BOMB ready to draw into your hand.',
+    callout: 'BOMB ON TOP!',
   },
   KEVLAR_POCKET: {
     id: 'KEVLAR_POCKET',
@@ -77,8 +77,8 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#00F0FF',
     oneUse: false,
     description:
-      'Immune to REVEAL (auto-blocks it), and GRAB against you cannot steal any DEFUSE card.',
-    callout: 'BLOCKED!',
+      'Immune to REVEAL (auto-blocks it), and GRAB against you cannot steal any DEFUSE or BOMB card.',
+    callout: 'PROTECTED!',
   },
   AUTO_DEFLECTOR: {
     id: 'AUTO_DEFLECTOR',
@@ -110,7 +110,7 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#39FF14',
     oneUse: false,
     description:
-      'Whenever you play DEFUSE, automatically draw 1 random non-Bomb card from the discard pile into your hand.',
+      'Whenever you play DEFUSE, automatically salvage 1 random card (including BOMB) from the discard pile into your hand.',
     callout: 'SALVAGED!',
   },
   RESET_ANCHOR: {
@@ -121,19 +121,19 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#F8FAFC',
     oneUse: false,
     description:
-      'Whenever anyone resolves RESET, you keep 1 card from your previous hand (DEFUSE > MIRROR > random) plus 3 new cards.',
+      'Whenever anyone resolves RESET, you keep 1 card from your previous hand (DEFUSE > BOMB > MIRROR > random) plus 3 new cards.',
     callout: 'ANCHORED!',
   },
-  SAFE_HANDS: {
-    id: 'SAFE_HANDS',
-    name: 'SAFE HANDS',
-    shortName: 'SAFE',
+  QUICK_DRAW: {
+    id: 'QUICK_DRAW',
+    name: 'QUICK DRAW',
+    shortName: 'Q-DRAW',
     rarity: 'UNCOMMON',
     color: '#39FF14',
     oneUse: false,
     description:
-      'ONCE/TURN: The first time each turn you draw a BOMB via DRAW/DOUBLE/TRIPLE/ULTRA DRAW, move it safely to the bottom of the draw pile.',
-    callout: 'SAFE!',
+      'ONCE/TURN: The first time each turn you play DRAW, DOUBLE DRAW, TRIPLE DRAW, or ULTRA DRAW, draw +1 extra card (+2 with MIMIC).',
+    callout: '+1 DRAW!',
   },
   CHAIN_REACTION: {
     id: 'CHAIN_REACTION',
@@ -156,15 +156,15 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     description: 'Your MIRROR cards cannot be canceled by DISABLE.',
     callout: 'UNBREAKABLE!',
   },
-  HOT_POTATO: {
-    id: 'HOT_POTATO',
-    name: 'HOT POTATO',
-    shortName: 'POTATO',
+  SHORT_FUSE: {
+    id: 'SHORT_FUSE',
+    name: 'SHORT FUSE',
+    shortName: 'S-FUSE',
     rarity: 'UNCOMMON',
     color: '#FF9900',
     oneUse: false,
     description:
-      'Whenever you throw a BOMB from your hand at another player, their reaction timer is halved (min 2s).',
+      'Whenever you play a BOMB from your hand at another player, their reaction timer is halved (min 2s).',
     callout: 'HALF TIME!',
   },
   REVERSE_ENGINE: {
@@ -175,8 +175,8 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#D946EF',
     oneUse: false,
     description:
-      'Playing REVERSE also grants you SKIP DRAW for the end of your current turn.',
-    callout: 'FREE SKIP!',
+      'Playing REVERSE immediately draws 1 card into your hand.',
+    callout: '+1 CARD!',
   },
   OVERCLOCK: {
     id: 'OVERCLOCK',
@@ -186,7 +186,7 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#FFD700',
     oneUse: false,
     description:
-      'At turn start, draw 1 guaranteed non-Bomb card, BUT your End-Turn draw pulls 2 cards sequentially (unless Skipped).',
+      'At End Turn, draw 2 cards instead of 1 (unless Skipped), BUT you may only initiate up to 2 proactive plays during your ACTION PHASE (reactions unlimited).',
     callout: 'OVERCLOCK!',
   },
   MIMIC: {
@@ -219,8 +219,8 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#FF2A55',
     oneUse: false,
     description:
-      'Whenever you resolve SHUFFLE, secretly place 1 BOMB at index 1 (2nd card from top) so your 1-card draw is safe while the next player is trapped.',
-    callout: 'RIGGED!',
+      'Whenever you resolve SHUFFLE, move 1 BOMB (if any in draw pile) to index 0 (very TOP) so you draw it into your hand next.',
+    callout: 'TOP BOMB!',
   },
   POCKET_SAND: {
     id: 'POCKET_SAND',
@@ -241,8 +241,8 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#39FF14',
     oneUse: false,
     description:
-      'Whenever you survive an active BOMB (via DEFUSE, MIRROR, or BOMB-counter), immediately draw 2 guaranteed non-Bomb cards.',
-    callout: '+2 SAFE!',
+      'Whenever you survive an active BOMB (via DEFUSE, MIRROR, or BOMB-counter), immediately draw 2 cards from the draw pile.',
+    callout: '+2 CARDS!',
   },
   TAX_COLLECTOR: {
     id: 'TAX_COLLECTOR',
@@ -252,8 +252,8 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#FFD700',
     oneUse: false,
     description:
-      'Whenever an opponent plays UNIVERSAL DRAW, skip your forced draw from the draw pile and pull 1 random non-Bomb card from the discard pile.',
-    callout: 'TAXED!',
+      'Whenever an opponent plays UNIVERSAL DRAW, you draw 2 cards instead of 1 (matching the caster).',
+    callout: 'TAX +2!',
   },
   SILENCER: {
     id: 'SILENCER',
@@ -263,7 +263,7 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#00F0FF',
     oneUse: false,
     description:
-      'Your DISABLE cards cannot be canceled by an opponent DISABLE, and every time your DISABLE resolves, draw 1 guaranteed non-Bomb card.',
+      'Your DISABLE cards cannot be canceled by an opponent DISABLE, and every time your DISABLE resolves, draw 1 card from the draw pile.',
     callout: 'SILENCED!',
   },
   PHANTOM_SHROUD: {
@@ -285,7 +285,7 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#FF2A55',
     oneUse: false,
     description:
-      'Whenever any other player is eliminated by a BOMB, immediately salvage 1 random non-Bomb card from their hand or discard pile.',
+      'Whenever any other player is eliminated by a BOMB, immediately salvage 1 random card (including BOMB) from their hand or discard pile.',
     callout: 'DRAINED!',
   },
   BYPASS_CHIP: {

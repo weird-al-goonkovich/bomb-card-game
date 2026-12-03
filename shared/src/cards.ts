@@ -21,10 +21,10 @@ export const GROUP_COLORS: Record<CardGroup, string> = {
 };
 
 export const GROUP_LABELS: Record<CardGroup, string> = {
-  HAZARD: 'HAZARD',
+  HAZARD: 'WEAPON',
   DEFENSE: 'DEFENSE & REACTION',
   AGGRESSIVE: 'AGGRESSIVE',
-  DRAW_RISK: 'DRAW RISK',
+  DRAW_RISK: 'DRAW SUPPLY',
   CONTROL: 'CONTROL & INTEL',
   CHAOS: 'GLOBAL CHAOS',
   BOOSTER: 'CHAOS BOOSTERS',
@@ -50,9 +50,9 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.HAZARD,
     defaultCount: 6,
     description:
-      'Eliminates the target unless countered. Can be thrown at the next player or used to counter an incoming Bomb.',
+      'Safe to draw into your hand as a weapon! Play during ACTION PHASE to threaten the next alive player, or counter an incoming Bomb.',
     counterRules:
-      'Counterable by DEFUSE, MIRROR (when incoming attack), or another BOMB. Cannot be DISABLED.',
+      'Counterable by DEFUSE, MIRROR, or another BOMB. Cannot be DISABLED.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -66,7 +66,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DEFENSE,
     defaultCount: 6,
     description:
-      'Neutralizes an active or incoming Bomb and stores that Bomb safely in your hand for future deployment.',
+      'Neutralizes an incoming Bomb chain and sends all cards on the reaction stack safely to the discard pile.',
     counterRules: 'Playable only in reaction to a Bomb (allowed even while BLOCKED).',
     canPlayInActionPhase: false,
     canPlayInReactionPhase: true,
@@ -261,7 +261,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DRAW_RISK,
     defaultCount: 4,
     description:
-      'Sequentially draw 2 cards. If a Bomb is drawn mid-sequence, resolve it before continuing.',
+      'Draw 2 cards directly into your hand (Bombs drawn are safe weapons!).',
     counterRules: 'Counterable by DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -276,7 +276,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DRAW_RISK,
     defaultCount: 3,
     description:
-      'Sequentially draw 3 cards. If a Bomb is drawn mid-sequence, resolve it before continuing.',
+      'Draw 3 cards directly into your hand (Bombs drawn are safe weapons!).',
     counterRules: 'Counterable by DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -291,7 +291,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DRAW_RISK,
     defaultCount: 2,
     description:
-      'Sequentially draw 4 cards. If a Bomb is drawn mid-sequence, resolve it before continuing.',
+      'Draw 4 cards directly into your hand (Bombs drawn are safe weapons!).',
     counterRules: 'Counterable by DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -306,7 +306,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DRAW_RISK,
     defaultCount: 2,
     description:
-      'Global risk wave: caster draws 2 cards sequentially, then every other alive player draws 1 card in turn order.',
+      'Global supply wave: caster draws 2 cards, then every other alive player draws 1 card in turn order.',
     counterRules: 'Global: any alive player may DISABLE. Cannot be MIRRORED.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -321,7 +321,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.CHAOS,
     defaultCount: 2,
     description:
-      'Global wipe: returns all alive hands and the entire discard pile to the draw pile, deals 3 safe cards to each alive player, then shuffles Bombs back in.',
+      'Global wipe: returns all alive hands and the entire discard pile to the draw pile, shuffles, and deals 3 cards directly to each alive player.',
     counterRules: 'Global: any alive player may DISABLE. Cannot be MIRRORED.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -482,14 +482,14 @@ export function validateDeckConfig(
   }
 
   const effectivePlayers = Math.max(2, playerCount);
-  const requiredNonBombCards = effectivePlayers * 5 + 5;
+  const requiredTotalCards = effectivePlayers * 5 + 5;
 
   if ((config.BOMB ?? 0) < 1) {
     errors.push('Deck must contain at least 1 BOMB');
   }
-  if (nonBombCards < requiredNonBombCards) {
+  if (totalCards < requiredTotalCards) {
     errors.push(
-      `Need at least ${requiredNonBombCards} non-Bomb cards for ${effectivePlayers} players (currently ${nonBombCards})`
+      `Need at least ${requiredTotalCards} total cards for ${effectivePlayers} players (currently ${totalCards})`
     );
   }
   if (totalCards > 300) {
@@ -503,6 +503,6 @@ export function validateDeckConfig(
     errors,
     totalCards,
     nonBombCards,
-    requiredNonBombCards,
+    requiredNonBombCards: requiredTotalCards,
   };
 }

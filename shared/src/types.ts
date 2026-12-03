@@ -167,6 +167,7 @@ export interface PlayerPublicView {
   blocked: boolean;
   powerUps: PowerUpId[];
   bypassRemaining?: number;
+  overclockPlaysRemaining?: number;
   revealedHand?: CardInstance[];
 }
 

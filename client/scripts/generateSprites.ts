@@ -974,13 +974,14 @@ const POWER_UPS: PowerUpDef[] = [
     },
   },
   {
-    id: 'SAFE_HANDS', rarity: 'UNCOMMON', accent: '#39FF14', badge: 'SAFE',
+    id: 'QUICK_DRAW', rarity: 'UNCOMMON', accent: '#39FF14', badge: 'Q-DRAW',
     draw: (c, r) => {
-      c.fillCircle(35, 36, 11, hex('#FF2A55'));
-      c.fillCircle(32, 33, 3, hex('#FFFFFF'));
-      c.fillRect(16, 46, 14, 18, r.bright);
-      c.fillRect(41, 46, 14, 18, r.bright);
-      c.fillRect(24, 58, 23, 8, r.rim);
+      // Speed-fanned dual neon cards with lightning trail
+      c.fillRect(16, 26, 18, 28, r.dark);
+      c.strokeRect(16, 26, 18, 28, r.bright);
+      c.fillRect(34, 22, 20, 32, hex('#0E3A12'));
+      c.strokeRect(34, 22, 20, 32, hex('#FFFFFF'));
+      c.fillPolygon([[28, 56], [42, 34], [38, 44], [49, 44], [33, 66], [37, 56]], hex('#FFF066'));
     },
   },
   {
@@ -1002,15 +1003,17 @@ const POWER_UPS: PowerUpDef[] = [
     },
   },
   {
-    id: 'HOT_POTATO', rarity: 'UNCOMMON', accent: '#FF9900', badge: 'POTATO',
+    id: 'SHORT_FUSE', rarity: 'UNCOMMON', accent: '#FF9900', badge: 'S-FUSE',
     draw: (c, r) => {
-      c.fillEllipse(35, 48, 20, 15, r.bright);
-      c.fillEllipse(33, 45, 14, 10, r.rim);
-      c.fillCircle(28, 46, 3, hex('#FF2A55'));
-      c.fillCircle(42, 50, 3, hex('#FF2A55'));
-      // Flames
-      c.fillPolygon([[26, 34], [31, 18], [36, 33]], hex('#FF2A55'));
-      c.fillPolygon([[34, 34], [41, 16], [46, 34]], hex('#FFF066'));
+      // Short sizzling fuse bomb with dramatic spark flare
+      c.fillCircle(35, 50, 15, hex('#1E293B'));
+      c.strokeCircle(35, 50, 15, hex('#FF2A55'));
+      c.fillCircle(31, 46, 4, hex('#64748B'));
+      c.fillRect(31, 32, 9, 4, hex('#94A3B8'));
+      c.line(35, 32, 39, 24, hex('#FFF066'), 2);
+      c.fillCircle(41, 22, 7, r.bright);
+      c.fillCircle(41, 22, 4, hex('#FFF066'));
+      c.fillCircle(41, 22, 2, hex('#FFFFFF'));
     },
   },
   {

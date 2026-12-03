@@ -118,7 +118,7 @@ export function runBotStep(state: ServerGameState): boolean {
       }
       case 'SEARCH_PICK':
       case 'JUNKYARD_PICK': {
-        const priority = ['DEFUSE', 'MIRROR', 'DISABLE', 'MEGA_PACK', 'POWER_UP', 'SKIP', 'BLOCK'];
+        const priority = ['BOMB', 'DEFUSE', 'MIRROR', 'DISABLE', 'MEGA_PACK', 'POWER_UP', 'SKIP', 'BLOCK'];
         let chosen = choice.cards[0];
         for (const pType of priority) {
           const found = choice.cards.find((c) => c.type === pType);
@@ -126,10 +126,6 @@ export function runBotStep(state: ServerGameState): boolean {
             chosen = found;
             break;
           }
-        }
-        if (chosen.type === 'BOMB') {
-          const nonBomb = choice.cards.find((c) => c.type !== 'BOMB');
-          if (nonBomb) chosen = nonBomb;
         }
         if (chosen) {
           submitChoice(state, bot.id, { cardId: chosen.id });

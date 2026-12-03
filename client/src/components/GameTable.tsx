@@ -239,6 +239,13 @@ export const GameTable: React.FC<GameTableProps> = ({
       };
     }
 
+    if (me.overclockPlaysRemaining === 0) {
+      return {
+        playable: false,
+        reason: 'OVERCLOCK LIMIT REACHED (MAX 2 PROACTIVE PLAYS THIS TURN)',
+      };
+    }
+
     if (me.blocked) {
       if ((me.bypassRemaining ?? 0) > 0) return { playable: true };
       return {
@@ -299,10 +306,8 @@ export const GameTable: React.FC<GameTableProps> = ({
 
   const getAvatarMood = (p: PlayerPublicView): AvatarMood => {
     if (!p.alive) return 'ELIMINATED';
-    if (
-      (topStack?.card.type === 'BOMB' && topStack.targetId === p.id) ||
-      (p.id === gameState.myId && gameState.bombRadarAlert)
-    ) {
+    // Only trigger frightened DANGER face when actively targeted by a played BOMB (not BOMB_RADAR!)
+    if (topStack?.card.type === 'BOMB' && topStack.targetId === p.id) {
       return 'DANGER';
     }
     if (gameState.activePlayerId === p.id) return 'ACTIVE';
@@ -353,9 +358,7 @@ export const GameTable: React.FC<GameTableProps> = ({
   const isSiphonPicking =
     isChoiceForMe && gameState.pendingChoice?.type === 'POWER_SIPHON_PICK';
 
-  const dangerVortex = Boolean(
-    topStack?.card.type === 'BOMB' || gameState.bombRadarAlert
-  );
+  const dangerVortex = Boolean(topStack?.card.type === 'BOMB');
 
   const toggleQuickMute = () => {
     const next = !muted;
@@ -991,8 +994,8 @@ export const GameTable: React.FC<GameTableProps> = ({
                 <div className="flex items-center justify-between font-pixel text-[7px] text-[#FFD700]">
                   <span>POWER-UPS ({me?.powerUps.length ?? 0}/3)</span>
                   {gameState.bombRadarAlert && (
-                    <span className="animate-pulse text-[#FF2A55]">
-                      RADAR: BOMB!
+                    <span className="animate-pulse bg-gradient-to-r from-[#FFD700] to-[#FF2A55] bg-clip-text text-transparent">
+                      BOMB ON TOP - READY TO DRAW
                     </span>
                   )}
                 </div>
@@ -1058,10 +1061,14 @@ export const GameTable: React.FC<GameTableProps> = ({
                         title={
                           isMimicNoLeft
                             ? 'MIMIC: NO LEFT TARGET (DRAG RIGHT TO COPY)'
+                            : isRadarAlert
+                            ? 'BOMB ON TOP - READY TO DRAW'
                             : `${pm.name}: ${pm.description}`
                         }
                         className={`relative flex cursor-grab flex-col items-center justify-between bg-[#101018] p-1 text-center active:cursor-grabbing ${sheenClass} ${
-                          isRadarAlert ? 'animate-pulse ring-2 ring-[#FF2A55]' : ''
+                          isRadarAlert
+                            ? 'animate-pulse ring-2 ring-[#FFD700] shadow-[0_0_16px_rgba(255,42,85,0.8)]'
+                            : ''
                         }`}
                       >
                         {activeCallout && (
