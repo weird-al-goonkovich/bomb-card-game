@@ -18,9 +18,11 @@ import {
 import { CardArtwork } from './components/CardArtwork';
 import { DeckEditor } from './components/DeckEditor';
 import { SettingsModal } from './components/SettingsModal';
+import { CompendiumModal } from './components/CompendiumModal';
 import { GameTable } from './components/GameTable';
+import { VortexCanvas } from './components/VortexCanvas';
 import type { PowerUpCalloutEvent } from './components/JuiceEffects';
-import { sfx } from './sfx';
+import { audioEngine } from './audio/AudioEngine';
 
 const REACTION_PRESETS = [5, 8, 12, 15, 20];
 const TURN_TIMER_PRESETS = [0, 15, 30, 45, 60];
@@ -29,11 +31,19 @@ export default function App() {
   const [serverUrl, setServerUrl] = useState<string>(getActiveServerUrl());
   const [connected, setConnected] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showCompendium, setShowCompendium] = useState(false);
   const [crtEnabled, setCrtEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem('bomb_crt_enabled') !== 'false';
     } catch {
       return true;
+    }
+  });
+  const [lowVfx, setLowVfx] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('bomb_low_vfx') === 'true';
+    } catch {
+      return false;
     }
   });
 
@@ -73,6 +83,36 @@ export default function App() {
     }
   };
 
+  const toggleLowVfx = (enabled: boolean) => {
+    setLowVfx(enabled);
+    try {
+      localStorage.setItem('bomb_low_vfx', String(enabled));
+    } catch {
+      // ignore
+    }
+  };
+
+  // Drive adaptive music soundtrack & tension layer from live game state!
+  useEffect(() => {
+    if (!gameState || gameState.phase === 'LOBBY') {
+      audioEngine.setMusicMode('LOBBY');
+      audioEngine.setTension(false);
+      return;
+    }
+    if (gameState.phase === 'GAME_OVER') {
+      audioEngine.setTension(false);
+      audioEngine.victoryJingle();
+      return;
+    }
+    audioEngine.setMusicMode('TABLE');
+    const aliveCount = gameState.players.filter((p) => p.alive).length;
+    const isTension =
+      gameState.phase === 'REACTION_PHASE' ||
+      gameState.actionStack.some((e) => e.card.type === 'BOMB') ||
+      (gameState.players.length > 2 && aliveCount <= 2);
+    audioEngine.setTension(isTension);
+  }, [gameState?.phase, gameState?.actionStack.length, gameState?.players]);
+
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 3500);
@@ -103,24 +143,22 @@ export default function App() {
       }
     });
 
-    sock.on('disconnect', () => {
-      setConnected(false);
-    });
-
-    sock.on('state:update', (nextState) => {
-      setGameState(nextState);
-    });
+    sock.on('disconnect', () => setConnected(false));
+    sock.on('state:update', (nextState) => setGameState(nextState));
 
     sock.on('deck:reshuffled', ({ message }) => {
-      sfx.dealWhoosh();
+      audioEngine.shuffleRiffle();
       setBanner({ message, tone: 'system' });
     });
 
     sock.on('powerup:triggered', ({ playerId, powerUpId, label, exiled }) => {
-      if (exiled) sfx.exileShatter();
-      else sfx.powerUpPop();
+      if (exiled) audioEngine.exileShatter();
+      else audioEngine.powerUpPop();
       const uid = calloutUidRef.current++;
-      setCallouts((prev) => [...prev, { uid, playerId, powerUpId, label, exiled }]);
+      setCallouts((prev) => [
+        ...prev,
+        { uid, playerId, powerUpId, label, exiled },
+      ]);
       setTimeout(() => {
         setCallouts((prev) => prev.filter((c) => c.uid !== uid));
       }, 1700);
@@ -128,20 +166,17 @@ export default function App() {
 
     sock.on('banner:notify', ({ message, tone }) => {
       setBanner({ message, tone });
-      if (tone === 'danger' && message.includes('BOMB')) {
-        sfx.bombExplosion();
-        setBombImpactActive(true);
-        setTimeout(() => setBombImpactActive(false), 680);
-      } else if (tone === 'danger' && message.includes('ELIMINATED')) {
-        sfx.bombExplosion();
+      if (
+        tone === 'danger' &&
+        (message.includes('BOMB') || message.includes('ELIMINATED'))
+      ) {
+        audioEngine.bombExplosion();
         setBombImpactActive(true);
         setTimeout(() => setBombImpactActive(false), 680);
       }
     });
 
-    sock.on('error:toast', ({ message }) => {
-      showToast(message);
-    });
+    sock.on('error:toast', ({ message }) => showToast(message));
 
     return () => {
       sock.disconnect();
@@ -168,7 +203,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    sfx.snapPlay();
+    audioEngine.snapPlay();
     socketRef.current?.emit(
       'room:create',
       { playerName: clean, playerToken: tokenRef.current },
@@ -191,7 +226,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    sfx.snapPlay();
+    audioEngine.snapPlay();
     socketRef.current?.emit(
       'room:join',
       { roomCode: code, playerName: clean, playerToken: tokenRef.current },
@@ -228,40 +263,56 @@ export default function App() {
     <SettingsModal
       currentUrl={serverUrl}
       crtEnabled={crtEnabled}
+      lowVfx={lowVfx}
       onToggleCrt={toggleCrt}
+      onToggleLowVfx={toggleLowVfx}
       onSave={handleSaveServer}
       onClose={() => setShowSettings(false)}
     />
+  );
+
+  const compendiumOverlay = showCompendium && (
+    <CompendiumModal onClose={() => setShowCompendium(false)} />
   );
 
   // =================== TITLE / HOME SCREEN ===================
   if (!gameState) {
     return (
       <div className="arena-bg flex min-h-screen flex-col items-center justify-center p-4">
-        <div className="arena-vortex" />
+        <VortexCanvas lowVfx={lowVfx} dangerMode={false} />
         {crtEnabled && <div className="crt-overlay" />}
         {settingsOverlay}
+        {compendiumOverlay}
 
         <div className="pixel-panel relative z-10 w-full max-w-lg p-6">
           <div className="flex items-center justify-between border-b-2 border-[#2B2B3D] pb-4">
             <div className="flex items-center gap-3">
-              <CardArtwork type="BOMB" size={48} />
+              <CardArtwork type="BOMB" size={56} />
               <div>
                 <h1 className="font-pixel text-2xl tracking-wider text-[#FF2A55] drop-shadow-[0_0_12px_rgba(255,42,85,0.65)]">
-                  BOMB! v2.0
+                  BOMB! v3.0
                 </h1>
                 <div className="font-pixel text-[8px] text-[#FFD700]">
-                  CHAOS POWER-UPS &amp; 8P RADIAL ARENA
+                  BALATRO PIXEL EDITION
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowSettings(true)}
-              className="pixel-btn bg-[#101016] px-3 py-2 text-[9px] text-[#F8FAFC]"
-            >
-              CFG
-            </button>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowCompendium(true)}
+                className="pixel-btn bg-[#241B03] px-2.5 py-2 text-[8px] text-[#FFD700]"
+              >
+                DEX
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSettings(true)}
+                className="pixel-btn bg-[#101016] px-2.5 py-2 text-[8px] text-[#F8FAFC]"
+              >
+                CFG
+              </button>
+            </div>
           </div>
 
           <div className="mt-4 flex items-center justify-between border-2 border-[#232333] bg-[#0D0D14] px-3 py-2">
@@ -330,6 +381,14 @@ export default function App() {
                 JOIN ARENA
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowCompendium(true)}
+              className="pixel-btn w-full bg-[#1C1404] py-2.5 text-[10px] text-[#FFD700]"
+            >
+              CARD COMPENDIUM (23 CARDS + 24 POWER-UPS)
+            </button>
           </div>
 
           {toast && (
@@ -358,14 +417,15 @@ export default function App() {
 
     return (
       <div className="arena-bg min-h-screen p-4">
-        <div className="arena-vortex" />
+        <VortexCanvas lowVfx={lowVfx} dangerMode={false} />
         {crtEnabled && <div className="crt-overlay" />}
         {settingsOverlay}
+        {compendiumOverlay}
 
         <div className="relative z-10 mx-auto flex max-w-4xl flex-col gap-4">
           <div className="pixel-panel flex flex-wrap items-center justify-between gap-3 p-4">
             <div className="flex items-center gap-3">
-              <CardArtwork type="BOMB" size={38} />
+              <CardArtwork type="BOMB" size={44} />
               <div>
                 <div className="font-pixel text-[8px] text-slate-400">
                   ARENA CODE ({settings.gameMode} MODE)
@@ -389,6 +449,13 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => setShowCompendium(true)}
+                className="pixel-btn bg-[#241B03] px-3 py-2 text-[9px] text-[#FFD700]"
+              >
+                COMPENDIUM
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowSettings(true)}
                 className="pixel-btn bg-[#101016] px-3 py-2 text-[9px] text-[#F8FAFC]"
               >
@@ -404,7 +471,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Lobby Tabs */}
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -533,7 +599,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* CLASSIC vs CHAOS */}
                 <div className="space-y-2">
                   <div className="font-pixel text-[9px] text-[#FFD700]">
                     GAME MODE
@@ -577,7 +642,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* MAX PLAYERS 2-8 */}
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t-2 border-[#232333] pt-4">
                   <div>
                     <div className="font-pixel text-[9px] text-[#00F0FF]">
@@ -621,7 +685,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* REACTION TIMER (3-30s) */}
                 <div className="space-y-2 border-t-2 border-[#232333] pt-4">
                   <div className="flex items-center justify-between">
                     <span className="font-pixel text-[9px] text-[#FF9900]">
@@ -675,7 +738,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* TURN TIMER (AFK AUTO-ADVANCE) */}
                 <div className="space-y-2 border-t-2 border-[#232333] pt-4">
                   <div className="font-pixel text-[9px] text-[#39FF14]">
                     TURN TIMER (AFK AUTO-ADVANCE):{' '}
@@ -734,17 +796,23 @@ export default function App() {
     <>
       {crtEnabled && <div className="crt-overlay" />}
       {settingsOverlay}
+      {compendiumOverlay}
       <GameTable
         gameState={gameState}
         connected={connected}
+        lowVfx={lowVfx}
         banner={banner}
         toast={toast}
         callouts={callouts}
         bombImpactActive={bombImpactActive}
-        onPlayCard={(cardId) =>
-          socketRef.current?.emit('game:playCard', { cardId }, (res) => {
-            if (!res?.ok && res?.error) showToast(res.error);
-          })
+        onPlayCard={(cardId, targetId) =>
+          socketRef.current?.emit(
+            'game:playCard',
+            { cardId, targetId },
+            (res) => {
+              if (!res?.ok && res?.error) showToast(res.error);
+            }
+          )
         }
         onReactCard={(cardId) =>
           socketRef.current?.emit('game:react', { cardId }, (res) => {
@@ -772,6 +840,7 @@ export default function App() {
           })
         }
         onRestart={() => socketRef.current?.emit('game:restart')}
+        onShowToast={showToast}
         onOpenSettings={() => setShowSettings(true)}
         onLeave={handleLeaveRoom}
       />

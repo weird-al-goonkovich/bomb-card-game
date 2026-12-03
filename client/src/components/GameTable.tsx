@@ -8,80 +8,53 @@ import {
   type CardInstance,
   type ChoiceSubmissionPayload,
   type PlayerPublicView,
-  type PowerUpId,
   type SanitizedGameState,
 } from '@bomb/shared';
-import { CardArtwork } from './CardArtwork';
+import { CardArtwork, SpriteImage } from './CardArtwork';
 import { PowerUpArtwork } from './PowerUpArtwork';
 import { CardTile } from './CardTile';
+import { DraggableCard } from './DraggableCard';
+import { AvatarArtwork, type AvatarMood } from './AvatarArtwork';
+import { VortexCanvas } from './VortexCanvas';
 import {
   BombImpactOverlay,
   BoosterPackModal,
   type PowerUpCalloutEvent,
 } from './JuiceEffects';
-import { sfx } from '../sfx';
+import { audioEngine } from '../audio/AudioEngine';
 
 interface GameTableProps {
   gameState: SanitizedGameState;
   connected: boolean;
+  lowVfx: boolean;
   banner: { message: string; tone: string } | null;
   toast: string | null;
   callouts: PowerUpCalloutEvent[];
   bombImpactActive: boolean;
-  onPlayCard: (cardId: string) => void;
+  onPlayCard: (cardId: string, targetId?: string) => void;
   onReactCard: (cardId: string) => void;
   onAcceptReaction: () => void;
   onSubmitChoice: (payload: ChoiceSubmissionPayload) => void;
   onReorderPowerUps: (fromIndex: number, toIndex: number) => void;
   onEndTurn: () => void;
   onRestart: () => void;
+  onShowToast: (msg: string) => void;
   onOpenSettings: () => void;
   onLeave: () => void;
 }
-
-const PixelAvatarSvg: React.FC<{ isBot: boolean; alive: boolean; seed: number }> = ({
-  isBot,
-  alive,
-  seed,
-}) => {
-  const colors = ['#00F0FF', '#FF9900', '#39FF14', '#D946EF', '#FFD700', '#FF2A55'];
-  const c = alive ? colors[seed % colors.length] : '#475569';
-  return (
-    <svg width="26" height="26" viewBox="0 0 12 12" shapeRendering="crispEdges">
-      <rect x="2" y="2" width="8" height="8" fill="#101016" />
-      <rect x="2" y="2" width="8" height="1" fill={c} />
-      <rect x="2" y="9" width="8" height="1" fill={c} />
-      <rect x="2" y="2" width="1" height="8" fill={c} />
-      <rect x="9" y="2" width="1" height="8" fill={c} />
-      {isBot ? (
-        <>
-          <rect x="5" y="0" width="2" height="2" fill={c} />
-          <rect x="4" y="4" width="1" height="2" fill="#FFFFFF" />
-          <rect x="7" y="4" width="1" height="2" fill="#FFFFFF" />
-          <rect x="4" y="7" width="4" height="1" fill={c} />
-        </>
-      ) : (
-        <>
-          <rect x="4" y="4" width="1" height="1" fill="#FFFFFF" />
-          <rect x="7" y="4" width="1" height="1" fill="#FFFFFF" />
-          <rect x="4" y="7" width="4" height="1" fill="#FFFFFF" />
-        </>
-      )}
-    </svg>
-  );
-};
 
 function deterministicAngle(id: string): number {
   let hash = 0;
   for (let i = 0; i < id.length; i++) {
     hash = (hash * 31 + id.charCodeAt(i)) % 29;
   }
-  return hash - 14; // -14deg to +14deg
+  return hash - 14;
 }
 
 export const GameTable: React.FC<GameTableProps> = ({
   gameState,
   connected,
+  lowVfx,
   banner,
   toast,
   callouts,
@@ -93,15 +66,23 @@ export const GameTable: React.FC<GameTableProps> = ({
   onReorderPowerUps,
   onEndTurn,
   onRestart,
+  onShowToast,
   onOpenSettings,
   onLeave,
 }) => {
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [draggingCard, setDraggingCard] = useState<CardInstance | null>(null);
+  const [handOrder, setHandOrder] = useState<string[]>([]);
+  const [draggingPowerUpIdx, setDraggingPowerUpIdx] = useState<number | null>(null);
+  const [shockwaveKey, setShockwaveKey] = useState(0);
   const [showLog, setShowLog] = useState(false);
   const [showExiledModal, setShowExiledModal] = useState(false);
+  const [muted, setMuted] = useState(() => audioEngine.isMuted());
   const [nowMs, setNowMs] = useState(Date.now());
+
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const prevTickSec = useRef<number>(-1);
+  const prevDiscardCount = useRef<number>(gameState.discardCount);
 
   const isChaos = gameState.settings.gameMode === 'CHAOS';
   const me = useMemo(
@@ -109,13 +90,42 @@ export const GameTable: React.FC<GameTableProps> = ({
     [gameState]
   );
 
-  // Live timer ticker for reaction countdown & turn timer
+  // Sync custom client hand order with server hand updates (preserving user's drag order!)
+  useEffect(() => {
+    const serverIds = gameState.myHand.map((c) => c.id);
+    setHandOrder((prev) => {
+      const kept = prev.filter((id) => serverIds.includes(id));
+      const added = serverIds.filter((id) => !kept.includes(id));
+      return [...kept, ...added];
+    });
+  }, [gameState.myHand]);
+
+  const orderedHand = useMemo(() => {
+    const map = new Map(gameState.myHand.map((c) => [c.id, c]));
+    const result: CardInstance[] = [];
+    for (const id of handOrder) {
+      const c = map.get(id);
+      if (c) result.push(c);
+    }
+    for (const c of gameState.myHand) {
+      if (!handOrder.includes(c.id)) result.push(c);
+    }
+    return result;
+  }, [gameState.myHand, handOrder]);
+
+  // Shockwave ring when new card lands on discard pile
+  useEffect(() => {
+    if (gameState.discardCount > prevDiscardCount.current) {
+      setShockwaveKey((k) => k + 1);
+    }
+    prevDiscardCount.current = gameState.discardCount;
+  }, [gameState.discardCount]);
+
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 90);
     return () => clearInterval(id);
   }, []);
 
-  // Countdown tick SFX during last 3s of reaction window
   useEffect(() => {
     if (gameState.phase !== 'REACTION_PHASE' || !gameState.reactionDeadline) {
       prevTickSec.current = -1;
@@ -124,7 +134,7 @@ export const GameTable: React.FC<GameTableProps> = ({
     const remSec = Math.ceil((gameState.reactionDeadline - nowMs) / 1000);
     if (remSec > 0 && remSec <= 3 && remSec !== prevTickSec.current) {
       prevTickSec.current = remSec;
-      sfx.countdownTick();
+      audioEngine.countdownTick();
     }
   }, [gameState.phase, gameState.reactionDeadline, nowMs]);
 
@@ -138,7 +148,6 @@ export const GameTable: React.FC<GameTableProps> = ({
     logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [gameState.logs.length, showLog]);
 
-  // Arrange opponents in turn order starting after local player
   const opponents = useMemo(() => {
     const order = gameState.turnOrder;
     const myIdx = order.indexOf(gameState.myId);
@@ -167,6 +176,8 @@ export const GameTable: React.FC<GameTableProps> = ({
       ? gameState.actionStack[gameState.actionStack.length - 1]
       : null;
 
+  const chainStep = gameState.actionStack.length;
+
   const isEligibleAcceptor = Boolean(
     gameState.phase === 'REACTION_PHASE' &&
       gameState.reactionEligiblePlayerIds.includes(gameState.myId) &&
@@ -180,14 +191,12 @@ export const GameTable: React.FC<GameTableProps> = ({
       !gameState.reactionAcceptedIds.includes(gameState.myId)
   );
 
-  // BLOCK rule UI clarity: check whether a card in hand is currently playable
   const getCardPlayability = (
     card: CardInstance
   ): { playable: boolean; reason?: string } => {
     if (!me?.alive) return { playable: false, reason: 'ELIMINATED' };
 
     if (gameState.phase === 'REACTION_PHASE' && topStack) {
-      // BLOCK NEVER restricts REACTION_PHASE!
       if (topStack.card.type === 'BOMB') {
         if (topStack.targetId !== gameState.myId) {
           return { playable: false, reason: 'ONLY BOMB TARGET CAN REACT' };
@@ -215,7 +224,7 @@ export const GameTable: React.FC<GameTableProps> = ({
     }
 
     if (!isMyTurn) {
-      return { playable: false, reason: 'WAIT FOR YOUR TURN' };
+      return { playable: false, reason: 'NOT YOUR TURN' };
     }
 
     if (card.type === 'DEFUSE' || card.type === 'MIRROR') {
@@ -223,9 +232,7 @@ export const GameTable: React.FC<GameTableProps> = ({
     }
 
     if (card.type === 'DISABLE') {
-      if (me.blocked || me.skipDraw) {
-        return { playable: true };
-      }
+      if (me.blocked || me.skipDraw) return { playable: true };
       return {
         playable: false,
         reason: 'REACTION CARD (OR SELF-CLEANSE BLOCK/SKIP)',
@@ -233,13 +240,10 @@ export const GameTable: React.FC<GameTableProps> = ({
     }
 
     if (me.blocked) {
-      if ((me.bypassRemaining ?? 0) > 0) {
-        return { playable: true };
-      }
+      if ((me.bypassRemaining ?? 0) > 0) return { playable: true };
       return {
         playable: false,
-        reason:
-          'BLOCKED - CANNOT INITIATE PLAYS; REACTIONS STILL ALLOWED',
+        reason: 'BLOCKED - CANNOT INITIATE PLAYS; REACTIONS STILL ALLOWED',
       };
     }
 
@@ -257,12 +261,66 @@ export const GameTable: React.FC<GameTableProps> = ({
     return { playable: true };
   };
 
+  const triggerCardSfx = (card: CardInstance, isReaction: boolean) => {
+    const step = isReaction ? chainStep : 0;
+    if (card.type === 'MIRROR') audioEngine.mirrorPing(step);
+    else if (card.type === 'DISABLE') audioEngine.disableZap(step);
+    else if (card.type === 'DEFUSE') audioEngine.defuseChime();
+    else if (card.type === 'REVERSE') audioEngine.reverseRewind();
+    else if (card.type === 'SHUFFLE' || card.type === 'RESET') audioEngine.shuffleRiffle();
+    else if (card.type === 'BOMB') audioEngine.bombExplosion(step);
+    else audioEngine.snapPlay(step);
+  };
+
+  const executeDropOrPlay = (card: CardInstance, targetPlayerId?: string) => {
+    if (gameState.phase === 'REACTION_PHASE') {
+      triggerCardSfx(card, true);
+      onReactCard(card.id);
+    } else {
+      triggerCardSfx(card, false);
+      onPlayCard(card.id, targetPlayerId);
+    }
+    setSelectedCardId(null);
+  };
+
+  const handleReorderHand = (fromIdx: number, toIdx: number) => {
+    setHandOrder((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      if (moved) next.splice(toIdx, 0, moved);
+      return next;
+    });
+  };
+
   const getPlayerName = (id: string | null | undefined) => {
     if (!id) return 'SYSTEM';
     return gameState.players.find((p) => p.id === id)?.name ?? id;
   };
 
-  // Reaction quick-action cards in hand (works even when BLOCKED!)
+  const getAvatarMood = (p: PlayerPublicView): AvatarMood => {
+    if (!p.alive) return 'ELIMINATED';
+    if (
+      (topStack?.card.type === 'BOMB' && topStack.targetId === p.id) ||
+      (p.id === gameState.myId && gameState.bombRadarAlert)
+    ) {
+      return 'DANGER';
+    }
+    if (gameState.activePlayerId === p.id) return 'ACTIVE';
+    return 'IDLE';
+  };
+
+  const isDraggingTargeted = Boolean(
+    draggingCard &&
+      getCardPlayability(draggingCard).playable &&
+      (draggingCard.type === 'DONATION' ||
+        draggingCard.type === 'REVEAL' ||
+        draggingCard.type === 'POWER_SIPHON')
+  );
+
+  const isDraggingPlayable = Boolean(
+    draggingCard && getCardPlayability(draggingCard).playable
+  );
+
   const quickDefuse = gameState.myHand.find((c) => c.type === 'DEFUSE');
   const quickMirror = gameState.myHand.find((c) => c.type === 'MIRROR');
   const quickDisable = gameState.myHand.find((c) => c.type === 'DISABLE');
@@ -295,6 +353,16 @@ export const GameTable: React.FC<GameTableProps> = ({
   const isSiphonPicking =
     isChoiceForMe && gameState.pendingChoice?.type === 'POWER_SIPHON_PICK';
 
+  const dangerVortex = Boolean(
+    topStack?.card.type === 'BOMB' || gameState.bombRadarAlert
+  );
+
+  const toggleQuickMute = () => {
+    const next = !muted;
+    audioEngine.setMuted(next);
+    setMuted(next);
+  };
+
   return (
     <motion.div
       animate={
@@ -305,7 +373,7 @@ export const GameTable: React.FC<GameTableProps> = ({
       transition={{ duration: 0.45 }}
       className="arena-bg flex min-h-screen flex-col justify-between p-2 sm:p-3"
     >
-      <div className="arena-vortex" />
+      <VortexCanvas lowVfx={lowVfx} dangerMode={dangerVortex} />
       <BombImpactOverlay active={bombImpactActive} />
 
       {/* Floating Banner */}
@@ -324,12 +392,12 @@ export const GameTable: React.FC<GameTableProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Top Compact HUD Bar */}
+      {/* Top HUD Bar */}
       <header className="pixel-panel relative z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <div className="flex items-center gap-2.5">
-          <CardArtwork type="BOMB" size={26} />
+          <CardArtwork type="BOMB" size={32} />
           <span className="font-pixel text-xs text-[#FF2A55] sm:text-sm">
-            BOMB! v2
+            BOMB! v3
           </span>
           <span className="border-2 border-[#2B2B3D] bg-[#09090D] px-2 py-0.5 font-pixel text-[8px] text-[#39FF14]">
             {gameState.roomCode}
@@ -347,6 +415,15 @@ export const GameTable: React.FC<GameTableProps> = ({
           >
             {connected ? 'LIVE' : 'SYNC...'}
           </span>
+          <button
+            type="button"
+            onClick={toggleQuickMute}
+            className={`pixel-btn bg-[#101016] px-2.5 py-1 text-[8px] ${
+              muted ? 'text-[#FF2A55]' : 'text-[#39FF14]'
+            }`}
+          >
+            {muted ? 'MUTED' : 'SFX ON'}
+          </button>
           <button
             type="button"
             onClick={() => setShowLog((v) => !v)}
@@ -371,24 +448,37 @@ export const GameTable: React.FC<GameTableProps> = ({
         </div>
       </header>
 
-      {/* UNO Online Upper Radial Arc for 1-7 Opponents */}
+      {/* UNO Online Upper Radial Arc for 1-7 Opponents (Drop Targets for Targeted Cards!) */}
       <section className="relative z-10 mx-auto my-2 flex w-full max-w-6xl flex-wrap items-start justify-center gap-2 sm:gap-3">
         {opponents.map((opp, idx) => {
           const isActive = gameState.activePlayerId === opp.id;
           const oppCallouts = callouts.filter((c) => c.playerId === opp.id);
           const visibleCardBacks = Math.min(6, opp.handCount ?? 4);
+          const validDragTarget =
+            isDraggingTargeted &&
+            opp.alive &&
+            (draggingCard?.type !== 'POWER_SIPHON' || opp.powerUps.length > 0);
+
           return (
             <div
               key={opp.id}
-              className={`pixel-panel relative flex w-[160px] flex-col gap-1.5 p-2 transition-all sm:w-[192px] ${
+              data-drop-target={validDragTarget ? opp.id : undefined}
+              className={`pixel-panel relative flex w-[166px] flex-col gap-1.5 p-2 transition-all sm:w-[202px] ${
                 !opp.alive
                   ? 'border-[#33141C] opacity-45'
+                  : validDragTarget
+                  ? 'border-[#FFD700] ring-2 ring-[#FFD700] shadow-[0_0_24px_rgba(255,215,0,0.65)]'
                   : isActive
                   ? 'border-[#39FF14] shadow-[0_0_18px_rgba(57,255,20,0.45)]'
                   : 'border-[#2B2B3D]'
               }`}
             >
-              {/* Floating Power-Up Callouts */}
+              {validDragTarget && (
+                <div className="pointer-events-none absolute -top-3 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap bg-[#FFD700] px-2 py-0.5 font-pixel text-[7px] text-black">
+                  DROP ON TARGET
+                </div>
+              )}
+
               <AnimatePresence>
                 {oppCallouts.map((c) => (
                   <motion.div
@@ -403,10 +493,15 @@ export const GameTable: React.FC<GameTableProps> = ({
                 ))}
               </AnimatePresence>
 
-              {/* Avatar + Name + Card Count */}
+              {/* 32x32 Reactive Avatar + Name + Card Count */}
               <div className="flex items-center justify-between gap-1.5">
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <PixelAvatarSvg isBot={opp.isBot} alive={opp.alive} seed={idx} />
+                  <AvatarArtwork
+                    seed={idx + 1}
+                    isBot={opp.isBot}
+                    mood={getAvatarMood(opp)}
+                    size={40}
+                  />
                   <span className="truncate font-pixel text-[8px] text-white">
                     {opp.name}
                   </span>
@@ -416,7 +511,6 @@ export const GameTable: React.FC<GameTableProps> = ({
                 </span>
               </div>
 
-              {/* Active Turn Countdown Bar */}
               {isActive &&
                 opp.alive &&
                 gameState.settings.turnTimerSec > 0 &&
@@ -429,9 +523,9 @@ export const GameTable: React.FC<GameTableProps> = ({
                   </div>
                 )}
 
-              {/* Fanned Face-Down Card Backs */}
+              {/* Fanned Custom Pixel Card Backs */}
               {opp.alive && (
-                <div className="flex h-7 items-center justify-center">
+                <div className="flex h-8 items-center justify-center">
                   {Array.from({ length: visibleCardBacks }).map((_, ci) => {
                     const rot = (ci - (visibleCardBacks - 1) / 2) * 8;
                     return (
@@ -439,10 +533,16 @@ export const GameTable: React.FC<GameTableProps> = ({
                         key={ci}
                         style={{
                           transform: `rotate(${rot}deg)`,
-                          marginLeft: ci === 0 ? 0 : -8,
+                          marginLeft: ci === 0 ? 0 : -12,
                         }}
-                        className="h-6 w-4 border border-[#3B3B55] bg-[#161626]"
-                      />
+                      >
+                        <SpriteImage
+                          name="BACK_MAIN"
+                          alt="Card Back"
+                          width={22}
+                          height={29}
+                        />
+                      </div>
                     );
                   })}
                 </div>
@@ -467,7 +567,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                 )}
               </div>
 
-              {/* Opponent 3-Slot Compact Power-Up Tray (Chaos Mode) */}
+              {/* Opponent 3-Slot Compact Power-Up Tray */}
               {isChaos && opp.alive && (
                 <div className="flex items-center gap-1 border-t border-[#232333] pt-1.5">
                   {[0, 1, 2].map((slot) => {
@@ -476,7 +576,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                       return (
                         <div
                           key={slot}
-                          className="h-7 w-7 border border-dashed border-[#2B2B3D] bg-[#0B0B12]"
+                          className="h-10 w-8 border border-dashed border-[#2B2B3D] bg-[#0B0B12]"
                         />
                       );
                     }
@@ -494,27 +594,23 @@ export const GameTable: React.FC<GameTableProps> = ({
                         title={`${pm.name}: ${pm.description}`}
                         onClick={() => {
                           if (canSiphonThis) {
-                            sfx.snapPlay();
+                            audioEngine.snapPlay();
                             onSubmitChoice({ targetId: opp.id, powerUpId: pid });
                           }
                         }}
-                        className={`relative flex h-7 w-7 items-center justify-center bg-[#101018] ${
+                        className={`relative flex items-center justify-center ${
                           canSiphonThis
                             ? 'animate-pulse ring-2 ring-[#FFD700]'
                             : ''
                         }`}
-                        style={{
-                          border: `2px solid ${RARITY_COLORS[pm.rarity]}`,
-                        }}
                       >
-                        <PowerUpArtwork id={pid} size={20} />
+                        <PowerUpArtwork id={pid} size={40} />
                       </button>
                     );
                   })}
                 </div>
               )}
 
-              {/* Revealed Hand via REVEAL */}
               {opp.revealedHand && opp.revealedHand.length > 0 && (
                 <div className="border-t border-[#D946EF] pt-1">
                   <div className="font-pixel text-[6px] text-[#D946EF]">
@@ -541,8 +637,21 @@ export const GameTable: React.FC<GameTableProps> = ({
         })}
       </section>
 
-      {/* Center Arena: Draw Pile, Gold Booster Pile, Messy Discard, Orbit Ring & Reaction Bar */}
-      <section className="relative z-10 mx-auto my-2 flex w-full max-w-4xl flex-col items-center justify-center gap-3">
+      {/* Center Arena + Drag-to-Play Drop Zone */}
+      <section
+        data-drop-zone="play"
+        className={`relative z-10 mx-auto my-1 flex w-full max-w-4xl flex-col items-center justify-center gap-3 rounded p-2 transition-all ${
+          isDraggingPlayable
+            ? 'border-4 border-dashed border-[#39FF14] bg-[#39FF14]/10 shadow-[0_0_32px_rgba(57,255,20,0.3)]'
+            : ''
+        }`}
+      >
+        {isDraggingPlayable && (
+          <div className="pointer-events-none font-pixel text-[10px] text-[#39FF14]">
+            DROP HERE TO PLAY {CARD_METADATA[draggingCard!.type].label}
+          </div>
+        )}
+
         <div className="relative flex w-full flex-wrap items-center justify-center gap-6 py-2 sm:gap-10">
           {/* Animated Neon Directional Orbit Ring */}
           <motion.div
@@ -554,41 +663,48 @@ export const GameTable: React.FC<GameTableProps> = ({
               repeat: Infinity,
               ease: 'linear',
             }}
-            className="pointer-events-none absolute left-1/2 top-1/2 hidden h-52 w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-[#D946EF]/35 sm:block"
+            className="pointer-events-none absolute left-1/2 top-1/2 hidden h-52 w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-[#D946EF]/35 sm:block"
           />
 
-          {/* Left of Center: 3D-Stacked Draw Pile + Chaos Booster Pile */}
+          {/* Draw Pile + Chaos Gold Booster Pile */}
           <div className="relative z-10 flex items-center gap-3">
-            {/* Draw Pile */}
             <div className="flex flex-col items-center gap-1">
               <div className="relative">
-                <div className="absolute -left-1.5 top-1.5 h-32 w-22 border-2 border-[#00F0FF]/30 bg-[#0A0A12]" />
-                <div className="pixel-card relative flex h-32 w-22 flex-col items-center justify-center border-[#00F0FF] bg-[#101016] p-2">
-                  <CardArtwork type="SHUFFLE" size={40} />
-                  <span className="mt-1.5 font-pixel text-[7px] text-[#00F0FF]">
-                    DRAW
-                  </span>
-                  <span className="mt-0.5 font-pixel text-xs text-white">
+                <div className="absolute -left-1.5 top-1.5 opacity-60">
+                  <SpriteImage
+                    name="BACK_MAIN"
+                    alt="Deck Stack"
+                    width={71}
+                    height={95}
+                  />
+                </div>
+                <div className="relative">
+                  <SpriteImage
+                    name="BACK_MAIN"
+                    alt="Draw Pile"
+                    width={71}
+                    height={95}
+                  />
+                  <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 border-2 border-[#00F0FF] bg-[#09090D] px-2 py-0.5 font-pixel text-[8px] text-white">
                     {gameState.deckCount}
                   </span>
                 </div>
               </div>
-              {gameState.drawQueueCount > 0 && (
-                <span className="font-pixel text-[7px] text-[#39FF14]">
-                  QUEUE: {gameState.drawQueueCount}
-                </span>
-              )}
+              <span className="mt-1 font-pixel text-[7px] text-[#00F0FF]">
+                DRAW PILE
+              </span>
             </div>
 
-            {/* Chaos Mode Power-Up Booster Pile + Exiled Pile */}
             {isChaos && (
-              <div className="flex flex-col items-center gap-1.5">
-                <div className="holo-sheen pixel-card relative flex h-32 w-22 flex-col items-center justify-center border-[#FFD700] bg-[#1F1604] p-2">
-                  <CardArtwork type="POWER_UP" size={38} />
-                  <span className="mt-1 font-pixel text-[6px] text-[#FFD700]">
-                    BOOSTERS
-                  </span>
-                  <span className="mt-0.5 font-pixel text-[10px] text-white">
+              <div className="flex flex-col items-center gap-1">
+                <div className="sheen-polychrome relative overflow-hidden">
+                  <SpriteImage
+                    name="PACK_STANDARD"
+                    alt="Booster Pile"
+                    width={71}
+                    height={95}
+                  />
+                  <span className="absolute -bottom-0 left-1/2 -translate-x-1/2 border-2 border-[#FFD700] bg-[#09090D] px-1.5 py-0.5 font-pixel text-[7px] text-[#FFD700]">
                     {gameState.powerUpPileCount}/24
                   </span>
                 </div>
@@ -603,11 +719,24 @@ export const GameTable: React.FC<GameTableProps> = ({
             )}
           </div>
 
-          {/* Center: Messy Angled Discard Pile */}
+          {/* Center: Messy Angled Discard Pile + Impact Shockwave Ring */}
           <div className="relative z-10 flex flex-col items-center gap-1.5">
-            <div className="relative flex h-36 w-28 items-center justify-center">
+            <div className="relative flex h-32 w-28 items-center justify-center">
+              <AnimatePresence>
+                {shockwaveKey > 0 && (
+                  <motion.div
+                    key={shockwaveKey}
+                    initial={{ scale: 0.5, opacity: 0.9 }}
+                    animate={{ scale: 1.9, opacity: 0 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.4 }}
+                    className="pointer-events-none absolute h-24 w-24 rounded-full border-4 border-[#00F0FF]"
+                  />
+                )}
+              </AnimatePresence>
+
               {gameState.discardHistory.length === 0 ? (
-                <div className="flex h-32 w-22 flex-col items-center justify-center border-2 border-dashed border-[#2B2B3D] bg-[#0D0D14]/80 p-2 text-center">
+                <div className="flex h-[95px] w-[71px] flex-col items-center justify-center border-2 border-dashed border-[#2B2B3D] bg-[#0D0D14]/80 p-2 text-center">
                   <span className="font-pixel text-[7px] text-slate-500">
                     DISCARD
                   </span>
@@ -620,7 +749,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                     <motion.div
                       key={c.id}
                       initial={
-                        isTop ? { scale: 1.35, y: -24, opacity: 0 } : false
+                        isTop ? { scale: 1.4, y: -26, opacity: 0 } : false
                       }
                       animate={{
                         scale: 1,
@@ -652,7 +781,7 @@ export const GameTable: React.FC<GameTableProps> = ({
           </div>
         </div>
 
-        {/* Center Reaction Bar (Translucent Neon Bar directly below Discard Pile) */}
+        {/* Center Reaction Bar (Also accepts dragged counter cards!) */}
         {gameState.phase === 'REACTION_PHASE' && topStack ? (
           <motion.div
             initial={{ scale: 0.92, opacity: 0 }}
@@ -694,17 +823,13 @@ export const GameTable: React.FC<GameTableProps> = ({
               />
             </div>
 
-            {/* Crisp Reaction Action Buttons — ALWAYS enabled for Blocked players too! */}
             <div className="flex flex-wrap items-center justify-center gap-2">
               {canIReact &&
                 quickDefuse &&
                 getCardPlayability(quickDefuse).playable && (
                   <button
                     type="button"
-                    onClick={() => {
-                      sfx.snapPlay();
-                      onReactCard(quickDefuse.id);
-                    }}
+                    onClick={() => executeDropOrPlay(quickDefuse)}
                     className="pixel-btn bg-[#07262B] px-3 py-2 text-[9px] text-[#00F0FF]"
                   >
                     DEFUSE
@@ -715,10 +840,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                 getCardPlayability(quickMirror).playable && (
                   <button
                     type="button"
-                    onClick={() => {
-                      sfx.mirrorPing();
-                      onReactCard(quickMirror.id);
-                    }}
+                    onClick={() => executeDropOrPlay(quickMirror)}
                     className="pixel-btn bg-[#07262B] px-3 py-2 text-[9px] text-[#00F0FF]"
                   >
                     MIRROR
@@ -729,10 +851,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                 getCardPlayability(quickDisable).playable && (
                   <button
                     type="button"
-                    onClick={() => {
-                      sfx.snapPlay();
-                      onReactCard(quickDisable.id);
-                    }}
+                    onClick={() => executeDropOrPlay(quickDisable)}
                     className="pixel-btn bg-[#07262B] px-3 py-2 text-[9px] text-[#00F0FF]"
                   >
                     DISABLE
@@ -743,10 +862,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                 getCardPlayability(quickBomb).playable && (
                   <button
                     type="button"
-                    onClick={() => {
-                      sfx.bombExplosion();
-                      onReactCard(quickBomb.id);
-                    }}
+                    onClick={() => executeDropOrPlay(quickBomb)}
                     className="pixel-btn bg-[#2B0712] px-3 py-2 text-[9px] text-[#FF2A55]"
                   >
                     COUNTER BOMB
@@ -769,7 +885,7 @@ export const GameTable: React.FC<GameTableProps> = ({
               {isMyTurn
                 ? me?.blocked
                   ? 'YOUR TURN (BLOCKED - SELF-CLEANSE WITH DISABLE OR END TURN)'
-                  : 'YOUR TURN - DEPLOY CARDS OR END TURN'
+                  : 'DRAG CARD UP TO PLAY OR DRAG SIDEWAYS TO REORDER'
                 : `${getPlayerName(gameState.activePlayerId)}'S TURN`}
             </span>
           </div>
@@ -782,13 +898,12 @@ export const GameTable: React.FC<GameTableProps> = ({
         )}
       </section>
 
-      {/* Bottom Player Area: 3-Slot Power-Up Tray (Left) + Fanned Hand (Center) + End Turn & Inspector (Right) */}
+      {/* Bottom Player Area */}
       <section className="relative z-20 mx-auto flex w-full max-w-6xl flex-col gap-2">
-        {/* Selected Card Compact Retro Inspector Strip */}
-        {selectedCard && (
+        {selectedCard && !draggingCard && (
           <div className="pixel-panel flex flex-wrap items-center justify-between gap-3 border-[#00F0FF] px-3 py-2">
             <div className="flex min-w-0 flex-1 items-center gap-3">
-              <CardArtwork type={selectedCard.type} size={36} />
+              <CardArtwork type={selectedCard.type} size={48} />
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span
@@ -810,18 +925,7 @@ export const GameTable: React.FC<GameTableProps> = ({
               <button
                 type="button"
                 disabled={!getCardPlayability(selectedCard).playable}
-                onClick={() => {
-                  const id = selectedCard.id;
-                  if (gameState.phase === 'REACTION_PHASE') {
-                    if (selectedCard.type === 'MIRROR') sfx.mirrorPing();
-                    else sfx.snapPlay();
-                    onReactCard(id);
-                  } else {
-                    sfx.snapPlay();
-                    onPlayCard(id);
-                  }
-                  setSelectedCardId(null);
-                }}
+                onClick={() => executeDropOrPlay(selectedCard)}
                 className="pixel-btn bg-[#101016] px-4 py-2 text-[9px]"
                 style={{ color: CARD_METADATA[selectedCard.type].color }}
               >
@@ -841,15 +945,18 @@ export const GameTable: React.FC<GameTableProps> = ({
         )}
 
         <div className="grid grid-cols-1 items-end gap-2 lg:grid-cols-12">
-          {/* Bottom-Left: Local Player Seat + 3-Slot Reorderable Holographic Power-Up Tray */}
+          {/* Bottom-Left: Local Seat + 3-Slot Drag-Reorderable Holographic Power-Up Tray */}
           <div className="pixel-panel flex flex-col gap-2 p-2.5 lg:col-span-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <PixelAvatarSvg
-                  isBot={false}
-                  alive={Boolean(me?.alive)}
-                  seed={0}
-                />
+                {me && (
+                  <AvatarArtwork
+                    seed={0}
+                    isBot={false}
+                    mood={getAvatarMood(me)}
+                    size={42}
+                  />
+                )}
                 <span className="font-pixel text-[9px] text-white">
                   {me?.name ?? 'YOU'}
                 </span>
@@ -879,14 +986,13 @@ export const GameTable: React.FC<GameTableProps> = ({
                 </div>
               )}
 
-            {/* 3-Slot Reorderable Holographic Power-Up Tray */}
             {isChaos && (
               <div className="space-y-1">
                 <div className="flex items-center justify-between font-pixel text-[7px] text-[#FFD700]">
                   <span>POWER-UPS ({me?.powerUps.length ?? 0}/3)</span>
                   {gameState.bombRadarAlert && (
                     <span className="animate-pulse text-[#FF2A55]">
-                      RADAR: BOMB ON TOP!
+                      RADAR: BOMB!
                     </span>
                   )}
                 </div>
@@ -897,7 +1003,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                       return (
                         <div
                           key={slot}
-                          className="flex h-20 flex-col items-center justify-center border-2 border-dashed border-[#2B2B3D] bg-[#09090D]/80 text-center"
+                          className="flex h-24 flex-col items-center justify-center border-2 border-dashed border-[#2B2B3D] bg-[#09090D]/80 text-center"
                         >
                           <span className="font-pixel text-[6px] text-slate-600">
                             SLOT {slot + 1}
@@ -906,7 +1012,6 @@ export const GameTable: React.FC<GameTableProps> = ({
                       );
                     }
                     const pm = POWER_UP_METADATA[pid];
-                    const rColor = RARITY_COLORS[pm.rarity];
                     const isRadarAlert =
                       pid === 'BOMB_RADAR' && gameState.bombRadarAlert;
                     const isMimicNoLeft = pid === 'MIMIC' && slot === 0;
@@ -914,9 +1019,33 @@ export const GameTable: React.FC<GameTableProps> = ({
                       (c) =>
                         c.playerId === gameState.myId && c.powerUpId === pid
                     );
+                    const sheenClass =
+                      pm.rarity === 'RARE'
+                        ? 'sheen-polychrome'
+                        : pm.rarity === 'UNCOMMON'
+                        ? 'sheen-holo'
+                        : 'sheen-gloss';
+
                     return (
                       <motion.div
                         key={pid}
+                        draggable
+                        onDragStart={() => {
+                          setDraggingPowerUpIdx(slot);
+                          audioEngine.dragPickup();
+                        }}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={() => {
+                          if (
+                            draggingPowerUpIdx !== null &&
+                            draggingPowerUpIdx !== slot
+                          ) {
+                            audioEngine.reorderClick();
+                            onReorderPowerUps(draggingPowerUpIdx, slot);
+                          }
+                          setDraggingPowerUpIdx(null);
+                        }}
+                        onDragEnd={() => setDraggingPowerUpIdx(null)}
                         animate={
                           activeCallout
                             ? {
@@ -928,42 +1057,41 @@ export const GameTable: React.FC<GameTableProps> = ({
                         transition={{ duration: 0.45 }}
                         title={
                           isMimicNoLeft
-                            ? 'MIMIC: NO LEFT TARGET (MOVE RIGHT TO COPY)'
+                            ? 'MIMIC: NO LEFT TARGET (DRAG RIGHT TO COPY)'
                             : `${pm.name}: ${pm.description}`
                         }
-                        className={`holo-sheen relative flex h-20 flex-col items-center justify-between bg-[#101018] p-1 text-center ${
+                        className={`relative flex cursor-grab flex-col items-center justify-between bg-[#101018] p-1 text-center active:cursor-grabbing ${sheenClass} ${
                           isRadarAlert ? 'animate-pulse ring-2 ring-[#FF2A55]' : ''
                         }`}
-                        style={{
-                          border: `2px solid ${isRadarAlert ? '#FF2A55' : rColor}`,
-                        }}
                       >
                         {activeCallout && (
                           <div className="pointer-events-none absolute -top-5 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap border border-[#FFD700] bg-[#09090D] px-1.5 py-0.5 font-pixel text-[7px] text-[#FFD700]">
                             {activeCallout.label}
                           </div>
                         )}
-                        <PowerUpArtwork id={pid} size={28} />
-                        <span
-                          className="w-full truncate font-pixel text-[6px]"
-                          style={{ color: pm.color }}
-                        >
-                          {isMimicNoLeft ? 'NO LEFT' : pm.shortName}
-                        </span>
-                        {/* Reorder < / > controls for MIMIC positioning */}
-                        <div className="flex w-full justify-between">
+                        <PowerUpArtwork id={pid} size={62} />
+                        <div className="mt-0.5 flex w-full items-center justify-between">
                           <button
                             type="button"
                             disabled={slot === 0}
-                            onClick={() => onReorderPowerUps(slot, slot - 1)}
+                            onClick={() => {
+                              audioEngine.reorderClick();
+                              onReorderPowerUps(slot, slot - 1);
+                            }}
                             className="px-1 font-pixel text-[7px] text-slate-300 hover:text-[#FFD700] disabled:opacity-25"
                           >
                             &lt;
                           </button>
+                          <span className="truncate font-pixel text-[5px] text-slate-300">
+                            {isMimicNoLeft ? 'NO LEFT' : pm.shortName}
+                          </span>
                           <button
                             type="button"
                             disabled={slot >= (me?.powerUps.length ?? 0) - 1}
-                            onClick={() => onReorderPowerUps(slot, slot + 1)}
+                            onClick={() => {
+                              audioEngine.reorderClick();
+                              onReorderPowerUps(slot, slot + 1);
+                            }}
                             className="px-1 font-pixel text-[7px] text-slate-300 hover:text-[#FFD700] disabled:opacity-25"
                           >
                             &gt;
@@ -977,36 +1105,42 @@ export const GameTable: React.FC<GameTableProps> = ({
             )}
           </div>
 
-          {/* Bottom-Center: Wide Arched Fanned Player Hand */}
-          <div className="flex min-h-[175px] items-end justify-center overflow-x-auto px-2 pb-1 pt-8 lg:col-span-7">
-            {gameState.myHand.length === 0 ? (
+          {/* Bottom-Center: Draggable Balatro Fanned Hand */}
+          <div className="flex min-h-[210px] items-end justify-center overflow-visible px-2 pb-1 pt-8 lg:col-span-7">
+            {orderedHand.length === 0 ? (
               <div className="py-10 font-pixel text-[10px] text-slate-500">
                 NO CARDS IN HAND
               </div>
             ) : (
               <div className="flex items-end justify-center">
-                {gameState.myHand.map((card, idx) => {
-                  const total = gameState.myHand.length;
+                {orderedHand.map((card, idx) => {
+                  const total = orderedHand.length;
                   const mid = (total - 1) / 2;
-                  const archRot = (idx - mid) * Math.min(3.5, 22 / Math.max(1, total));
-                  const overlapPx = total > 7 ? -34 : total > 5 ? -20 : -6;
+                  const archRot =
+                    (idx - mid) * Math.min(3.5, 22 / Math.max(1, total));
+                  const overlapPx = total > 7 ? -46 : total > 5 ? -30 : -12;
                   const check = getCardPlayability(card);
                   return (
                     <div
                       key={card.id}
                       style={{
                         marginLeft: idx === 0 ? 0 : overlapPx,
-                        zIndex: card.id === selectedCardId ? 30 : idx + 1,
                       }}
                     >
-                      <CardTile
+                      <DraggableCard
                         card={card}
                         index={idx}
+                        totalCount={total}
                         selected={card.id === selectedCardId}
                         playable={check.playable}
                         disabledReason={check.reason}
                         baseRotate={archRot}
                         onSelect={() => setSelectedCardId(card.id)}
+                        onDragStart={(c) => setDraggingCard(c)}
+                        onDragEnd={() => setDraggingCard(null)}
+                        onDropPlay={(c, tid) => executeDropOrPlay(c, tid)}
+                        onInvalidDrop={(reason) => onShowToast(reason)}
+                        onReorder={handleReorderHand}
                       />
                     </div>
                   );
@@ -1021,7 +1155,7 @@ export const GameTable: React.FC<GameTableProps> = ({
               type="button"
               disabled={!isMyTurn}
               onClick={() => {
-                sfx.dealWhoosh();
+                audioEngine.dealWhoosh();
                 onEndTurn();
               }}
               className="pixel-btn bg-[#0B2412] py-4 text-[10px] leading-snug text-[#39FF14]"
@@ -1110,7 +1244,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                     key={`${pid}-${i}`}
                     className="flex items-center gap-2 border border-[#3A1E26] bg-[#140A0D] p-2 opacity-75"
                   >
-                    <PowerUpArtwork id={pid} size={24} />
+                    <PowerUpArtwork id={pid} size={36} />
                     <span className="truncate font-pixel text-[7px] text-[#FF8CA3]">
                       {POWER_UP_METADATA[pid].name}
                     </span>
@@ -1122,7 +1256,7 @@ export const GameTable: React.FC<GameTableProps> = ({
         </div>
       )}
 
-      {/* Booster Pack Opening Modal (POWER_UP_PICK) */}
+      {/* Booster Pack Opening Modal */}
       {isChoiceForMe &&
         gameState.pendingChoice?.type === 'POWER_UP_PICK' &&
         gameState.pendingChoice.options && (
@@ -1189,7 +1323,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                                 key={pid}
                                 type="button"
                                 onClick={() => {
-                                  sfx.snapPlay();
+                                  audioEngine.snapPlay();
                                   onSubmitChoice({
                                     targetId: t.playerId,
                                     powerUpId: pid,
@@ -1200,7 +1334,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                                   borderColor: RARITY_COLORS[pm.rarity],
                                 }}
                               >
-                                <PowerUpArtwork id={pid} size={28} />
+                                <PowerUpArtwork id={pid} size={46} />
                                 <div>
                                   <div className="font-pixel text-[8px] text-[#FFD700]">
                                     {pm.name}
@@ -1231,12 +1365,12 @@ export const GameTable: React.FC<GameTableProps> = ({
                         key={cid}
                         type="button"
                         onClick={() => {
-                          sfx.exileShatter();
+                          audioEngine.exileShatter();
                           onSubmitChoice({ replacePowerUpId: cid });
                         }}
                         className="flex items-center gap-2 border-2 border-[#FF2A55] bg-[#260911] px-3 py-2 text-left hover:brightness-125"
                       >
-                        <PowerUpArtwork id={cid} size={28} />
+                        <PowerUpArtwork id={cid} size={46} />
                         <span className="font-pixel text-[8px] text-white">
                           EXILE {POWER_UP_METADATA[cid].name}
                         </span>
@@ -1260,15 +1394,18 @@ export const GameTable: React.FC<GameTableProps> = ({
                         key={idx}
                         type="button"
                         onClick={() => {
-                          sfx.snapPlay();
+                          audioEngine.snapPlay();
                           onSubmitChoice({ cardIndex: idx });
                         }}
-                        className="pixel-card flex h-28 w-20 flex-col items-center justify-center border-[#FF9900] bg-[#101016]"
+                        className="flex flex-col items-center gap-1 hover:-translate-y-2"
                       >
-                        <span className="font-pixel text-lg text-[#FF9900]">
-                          ?
-                        </span>
-                        <span className="mt-2 font-pixel text-[8px] text-slate-400">
+                        <SpriteImage
+                          name="BACK_MAIN"
+                          alt="Hidden Card"
+                          width={71}
+                          height={95}
+                        />
+                        <span className="font-pixel text-[8px] text-[#FF9900]">
                           #{idx + 1}
                         </span>
                       </button>
@@ -1290,7 +1427,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                         card={c}
                         compact
                         onSelect={() => {
-                          sfx.snapPlay();
+                          audioEngine.snapPlay();
                           onSubmitChoice({ cardId: c.id });
                         }}
                       />
@@ -1312,8 +1449,9 @@ export const GameTable: React.FC<GameTableProps> = ({
                       <CardTile
                         key={c.id}
                         card={c}
+                        compact
                         onSelect={() => {
-                          sfx.snapPlay();
+                          audioEngine.snapPlay();
                           onSubmitChoice({ cardId: c.id });
                         }}
                       />
@@ -1330,7 +1468,7 @@ export const GameTable: React.FC<GameTableProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
           <div className="pixel-panel w-full max-w-md space-y-5 p-6 text-center">
             <div className="flex justify-center">
-              <CardArtwork type="BOMB" size={64} />
+              <CardArtwork type="BOMB" scale={2} />
             </div>
             <h2 className="font-pixel text-lg text-[#39FF14]">MATCH OVER</h2>
             <div className="font-pixel text-xs text-white">

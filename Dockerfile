@@ -13,6 +13,7 @@ RUN npm install --workspace=shared --workspace=server --workspace=client
 # Copy source code
 COPY shared/src ./shared/src
 COPY server/src ./server/src
+COPY client/scripts ./client/scripts
 COPY client/src ./client/src
 
 # Build shared, server, and web client

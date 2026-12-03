@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 
+export type SheenTier = 'NONE' | 'GLOSS' | 'HOLO' | 'POLYCHROME';
+
 interface CardMotionProps {
   children: React.ReactNode;
   index?: number;
   selected?: boolean;
   disabled?: boolean;
   holo?: boolean;
+  sheenTier?: SheenTier;
   baseRotate?: number;
   className?: string;
   onClick?: () => void;
@@ -14,8 +17,8 @@ interface CardMotionProps {
 }
 
 /**
- * Balatro-style 3D perspective pointer tilt + idle sinusoidal breathing float
- * + snappy spring physics (stiffness: 420, damping: 26, mass: 0.7).
+ * Balatro-style 3D perspective pointer tilt + dynamic directional drop shadow
+ * + tilt-reactive foil/holo/polychrome CSS variables (--pointer-x, --pointer-y, --tilt-deg).
  */
 export const CardMotion: React.FC<CardMotionProps> = ({
   children,
@@ -23,21 +26,26 @@ export const CardMotion: React.FC<CardMotionProps> = ({
   selected = false,
   disabled = false,
   holo = false,
+  sheenTier,
   baseRotate = 0,
   className = '',
   onClick,
   onHover,
 }) => {
-  const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
+  const [tilt, setTilt] = useState({ rx: 0, ry: 0, px: 50, py: 50 });
   const [isHovered, setIsHovered] = useState(false);
+
+  const effectiveSheen: SheenTier = sheenTier ?? (holo ? 'HOLO' : 'NONE');
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const px = (e.clientX - rect.left) / rect.width - 0.5;
-    const py = (e.clientY - rect.top) / rect.height - 0.5;
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
     setTilt({
-      rx: -py * 22,
-      ry: px * 22,
+      rx: -(ny - 0.5) * 24,
+      ry: (nx - 0.5) * 24,
+      px: Math.round(nx * 100),
+      py: Math.round(ny * 100),
     });
   };
 
@@ -48,10 +56,22 @@ export const CardMotion: React.FC<CardMotionProps> = ({
 
   const handleMouseLeave = () => {
     setIsHovered(false);
-    setTilt({ rx: 0, ry: 0 });
+    setTilt({ rx: 0, ry: 0, px: 50, py: 50 });
   };
 
   const idleOffset = (index % 5) * 0.4;
+  // Directional drop shadow opposite the tilt/light source
+  const shadowX = Math.round(-tilt.ry * 0.45);
+  const shadowY = isHovered || selected ? Math.round(14 + tilt.rx * 0.35) : 6;
+
+  const sheenClass =
+    effectiveSheen === 'POLYCHROME'
+      ? 'sheen-polychrome'
+      : effectiveSheen === 'HOLO'
+      ? 'sheen-holo'
+      : effectiveSheen === 'GLOSS'
+      ? 'sheen-gloss'
+      : '';
 
   return (
     <motion.div
@@ -59,12 +79,15 @@ export const CardMotion: React.FC<CardMotionProps> = ({
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onClick={onClick}
-      initial={{ opacity: 0, y: 24, scale: 0.88 }}
+      initial={{ opacity: 0, y: 20, scale: 0.9 }}
       animate={{
         opacity: disabled ? 0.55 : 1,
-        y: selected ? -18 : isHovered ? -14 : [0, -3, 0],
-        scale: selected ? 1.07 : isHovered ? 1.05 : 1,
-        rotate: isHovered || selected ? 0 : [baseRotate - 1.2, baseRotate + 1.2, baseRotate - 1.2],
+        y: selected ? -16 : isHovered ? -12 : [0, -3, 0],
+        scale: selected ? 1.06 : isHovered ? 1.04 : 1,
+        rotate:
+          isHovered || selected
+            ? 0
+            : [baseRotate - 1.2, baseRotate + 1.2, baseRotate - 1.2],
       }}
       transition={{
         y:
@@ -86,7 +109,7 @@ export const CardMotion: React.FC<CardMotionProps> = ({
                 delay: idleOffset,
               },
         scale: { type: 'spring', stiffness: 420, damping: 26, mass: 0.7 },
-        opacity: { duration: 0.18 },
+        opacity: { duration: 0.16 },
       }}
       style={{
         perspective: 800,
@@ -95,11 +118,19 @@ export const CardMotion: React.FC<CardMotionProps> = ({
       className={`relative select-none ${className}`}
     >
       <div
-        style={{
-          transform: `perspective(800px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
-          transition: isHovered ? 'transform 60ms linear' : 'transform 220ms ease-out',
-        }}
-        className={`relative ${holo ? 'holo-sheen overflow-hidden' : ''}`}
+        style={
+          {
+            transform: `perspective(800px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
+            transition: isHovered
+              ? 'transform 55ms linear'
+              : 'transform 220ms ease-out',
+            filter: `drop-shadow(${shadowX}px ${shadowY}px 6px rgba(0, 0, 0, 0.75))`,
+            ['--pointer-x' as string]: `${tilt.px}%`,
+            ['--pointer-y' as string]: `${tilt.py}%`,
+            ['--tilt-deg' as string]: `${Math.round(115 + tilt.ry * 2)}deg`,
+          } as React.CSSProperties
+        }
+        className={`relative overflow-hidden ${sheenClass}`}
       >
         {children}
       </div>

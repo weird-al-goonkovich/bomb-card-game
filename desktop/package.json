@@ -1,6 +1,6 @@
 {
   "name": "@bomb/desktop",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "author": "BOMB Game Studio",
   "description": "BOMB! 8-Bit Retro Multiplayer Card Game Desktop Wrapper",
   "main": "main.cjs",

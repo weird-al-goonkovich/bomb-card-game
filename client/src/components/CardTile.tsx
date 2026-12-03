@@ -6,8 +6,8 @@ import {
   type CardInstance,
 } from '@bomb/shared';
 import { CardArtwork } from './CardArtwork';
-import { CardMotion } from './CardMotion';
-import { sfx } from '../sfx';
+import { CardMotion, type SheenTier } from './CardMotion';
+import { audioEngine } from '../audio/AudioEngine';
 
 interface CardTileProps {
   card: CardInstance;
@@ -34,7 +34,13 @@ export const CardTile: React.FC<CardTileProps> = ({
 }) => {
   const [hovered, setHovered] = useState(false);
   const meta = CARD_METADATA[card.type];
-  const isHolo = card.type === 'BOMB' || isBoosterCardType(card.type);
+
+  const sheenTier: SheenTier =
+    card.type === 'MEGA_PACK' || card.type === 'RESET'
+      ? 'POLYCHROME'
+      : card.type === 'BOMB' || isBoosterCardType(card.type)
+      ? 'HOLO'
+      : 'GLOSS';
 
   return (
     <div
@@ -77,58 +83,28 @@ export const CardTile: React.FC<CardTileProps> = ({
         index={index}
         selected={selected}
         disabled={!playable}
-        holo={isHolo}
+        sheenTier={sheenTier}
         baseRotate={baseRotate}
         onClick={onSelect}
-        onHover={() => sfx.hoverTick()}
+        onHover={() => audioEngine.hoverTick()}
       >
-        <button
-          type="button"
-          className={`pixel-card relative flex flex-col items-center justify-between text-center ${
-            compact ? 'h-28 w-20 p-1.5' : 'h-40 w-28 p-2 sm:h-44 sm:w-32'
-          } ${selected ? 'ring-2 ring-white ring-offset-2 ring-offset-[#09090D]' : ''}`}
-          style={{ ['--card-accent' as string]: meta.color }}
+        <div
+          className={`relative aspect-[71/95] ${
+            selected ? 'ring-2 ring-white ring-offset-2 ring-offset-[#09090D]' : ''
+          }`}
         >
-          <div className="flex w-full items-center justify-between">
-            <span
-              className="inline-block h-2 w-2"
-              style={{ backgroundColor: meta.color }}
-            />
-            <span
-              className="font-pixel text-[7px] uppercase tracking-tight"
-              style={{ color: meta.color }}
-            >
-              {meta.group === 'DRAW_RISK'
-                ? 'DRAW'
-                : meta.group === 'AGGRESSIVE'
-                ? 'ATK'
-                : meta.group === 'DEFENSE'
-                ? 'DEF'
-                : meta.group === 'CONTROL'
-                ? 'CTRL'
-                : meta.group === 'BOOSTER'
-                ? 'BOOST'
-                : meta.group}
-            </span>
-            <span
-              className="inline-block h-2 w-2"
-              style={{ backgroundColor: meta.color }}
-            />
-          </div>
-
-          <div className="my-1 flex flex-1 items-center justify-center">
-            <CardArtwork type={card.type} size={compact ? 40 : 62} />
-          </div>
-
-          <div
-            className={`w-full truncate border-t-2 border-[#232333] pt-1 font-pixel leading-tight ${
-              compact ? 'text-[7px]' : 'text-[8px] sm:text-[9px]'
-            }`}
-            style={{ color: meta.color }}
-          >
-            {meta.shortLabel}
-          </div>
-        </button>
+          <CardArtwork
+            type={card.type}
+            scale={compact ? 1 : 2}
+            className={compact ? '' : 'h-[152px] w-[114px] sm:h-[190px] sm:w-[142px]'}
+          />
+          {/* Subtle bottom label pill for instant readability */}
+          {!compact && (
+            <div className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 whitespace-nowrap bg-[#09090D]/90 px-1.5 py-0.5 font-pixel text-[6px] tracking-tight" style={{ color: meta.color }}>
+              {meta.shortLabel}
+            </div>
+          )}
+        </div>
       </CardMotion>
     </div>
   );

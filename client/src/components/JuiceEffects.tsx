@@ -6,8 +6,9 @@ import {
   type PowerUpId,
 } from '@bomb/shared';
 import { PowerUpArtwork } from './PowerUpArtwork';
+import { SpriteImage } from './CardArtwork';
 import { CardMotion } from './CardMotion';
-import { sfx } from '../sfx';
+import { audioEngine } from '../audio/AudioEngine';
 
 export interface PowerUpCalloutEvent {
   uid: number;
@@ -17,15 +18,12 @@ export interface PowerUpCalloutEvent {
   exiled?: boolean;
 }
 
-/**
- * Bomb crimson vignette + pixel spark burst (pure SVG, zero emojis).
- */
 export const BombImpactOverlay: React.FC<{ active: boolean }> = ({
   active,
 }) => {
-  const sparks = Array.from({ length: 18 }, (_, i) => {
-    const angle = (i / 18) * Math.PI * 2;
-    const dist = 90 + (i % 3) * 55;
+  const sparks = Array.from({ length: 20 }, (_, i) => {
+    const angle = (i / 20) * Math.PI * 2;
+    const dist = 95 + (i % 3) * 58;
     return {
       id: i,
       x: Math.cos(angle) * dist,
@@ -39,21 +37,21 @@ export const BombImpactOverlay: React.FC<{ active: boolean }> = ({
       {active && (
         <motion.div
           initial={{ opacity: 0 }}
-          animate={{ opacity: [0, 0.9, 0] }}
+          animate={{ opacity: [0, 0.92, 0] }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.65 }}
           className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center"
           style={{
-            boxShadow: 'inset 0 0 120px 36px rgba(255, 42, 85, 0.72)',
+            boxShadow: 'inset 0 0 130px 40px rgba(255, 42, 85, 0.76)',
           }}
         >
           <div className="relative">
             {sparks.map((sp) => (
               <motion.div
                 key={sp.id}
-                initial={{ x: 0, y: 0, scale: 1.5, opacity: 1 }}
+                initial={{ x: 0, y: 0, scale: 1.6, opacity: 1 }}
                 animate={{ x: sp.x, y: sp.y, scale: 0.2, opacity: 0 }}
-                transition={{ duration: 0.55, ease: 'easeOut' }}
+                transition={{ duration: 0.58, ease: 'easeOut' }}
                 style={{ backgroundColor: sp.color }}
                 className="absolute h-3 w-3"
               />
@@ -65,10 +63,6 @@ export const BombImpactOverlay: React.FC<{ active: boolean }> = ({
   );
 };
 
-/**
- * Foil Booster Pack opening modal with tear animation, gold pixel confetti,
- * 3D-tilting holographic Power-Up cards, and permanent-exile replacement selector.
- */
 interface BoosterPackModalProps {
   packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE';
   options: PowerUpId[];
@@ -92,16 +86,23 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      sfx.packTearFanfare();
+      audioEngine.packTearFanfare();
       setTorn(true);
-    }, 680);
+    }, 780);
     return () => clearTimeout(timer);
   }, []);
 
-  const confetti = Array.from({ length: 20 }, (_, i) => ({
+  const prefix =
+    packType === 'MEGA_PACK'
+      ? 'PACK_MEGA'
+      : packType === 'SUPPLY_DROP'
+      ? 'PACK_SUPPLY'
+      : 'PACK_STANDARD';
+
+  const confetti = Array.from({ length: 24 }, (_, i) => ({
     id: i,
-    x: ((i % 10) - 4.5) * 44,
-    y: -60 - (i % 4) * 35,
+    x: ((i % 12) - 5.5) * 42,
+    y: -65 - (i % 4) * 35,
     color: i % 3 === 0 ? '#FFD700' : i % 3 === 1 ? '#00F0FF' : '#D946EF',
   }));
 
@@ -120,35 +121,57 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
       {!torn ? (
-        <motion.div
-          initial={{ scale: 0.4, rotate: -10 }}
-          animate={{
-            scale: [0.4, 1.12, 1.05],
-            rotate: [-10, 8, -8, 6, -6, 0],
-          }}
-          transition={{ duration: 0.65 }}
-          className="holo-sheen relative flex h-64 w-48 flex-col items-center justify-center border-4 border-[#FFD700] bg-[#241803] p-4 text-center shadow-[0_0_40px_rgba(255,215,0,0.6)]"
-        >
-          <div className="font-pixel text-xs text-[#FFD700]">{packTitle}</div>
-          <div className="mt-4 font-pixel text-[9px] text-white">
-            RIPPING FOIL...
+        <div className="relative flex flex-col items-center">
+          {/* Separate top tear-strip & bottom pouch rip animation */}
+          <motion.div
+            initial={{ y: 0, rotate: 0, opacity: 1 }}
+            animate={{
+              x: [0, -6, 6, -4, 4, 26],
+              y: [0, 0, 0, 0, -4, -36],
+              rotate: [0, -4, 4, -3, 3, 18],
+              opacity: [1, 1, 1, 1, 1, 0],
+            }}
+            transition={{ duration: 0.76 }}
+            className="absolute inset-0 z-20"
+          >
+            <SpriteImage
+              name={`${prefix}_TOP`}
+              alt="Booster Top Strip"
+              width={142}
+              height={190}
+            />
+          </motion.div>
+          <motion.div
+            initial={{ scale: 0.6 }}
+            animate={{ scale: [0.6, 1.15, 1.08] }}
+            transition={{ duration: 0.7 }}
+            className="sheen-polychrome relative overflow-hidden"
+          >
+            <SpriteImage
+              name={`${prefix}_BOTTOM`}
+              alt="Booster Pouch"
+              width={142}
+              height={190}
+            />
+          </motion.div>
+          <div className="mt-4 font-pixel text-[10px] text-[#FFD700]">
+            RIPPING {packTitle}...
           </div>
-        </motion.div>
+        </div>
       ) : (
         <motion.div
-          initial={{ scale: 0.85, opacity: 0 }}
+          initial={{ scale: 0.86, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           transition={{ type: 'spring', stiffness: 420, damping: 26 }}
-          className="pixel-panel relative max-h-[92vh] w-full max-w-4xl overflow-y-auto border-[#FFD700] p-5"
+          className="pixel-panel relative max-h-[92vh] w-full max-w-5xl overflow-y-auto border-[#FFD700] p-5"
         >
-          {/* Gold Pixel Confetti */}
           <div className="pointer-events-none absolute left-1/2 top-8">
             {confetti.map((c) => (
               <motion.div
                 key={c.id}
                 initial={{ x: 0, y: 0, opacity: 1 }}
-                animate={{ x: c.x, y: c.y + 120, opacity: 0 }}
-                transition={{ duration: 0.85, ease: 'easeOut' }}
+                animate={{ x: c.x, y: c.y + 130, opacity: 0 }}
+                transition={{ duration: 0.9, ease: 'easeOut' }}
                 style={{ backgroundColor: c.color }}
                 className="absolute h-2.5 w-2.5"
               />
@@ -173,69 +196,64 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
             </button>
           </div>
 
-          {/* Fanned Holographic Power-Up Choices */}
+          {/* Crisp 2x (142x190) Holographic/Polychrome Power-Up Choices */}
           <div className="mt-5 flex flex-wrap justify-center gap-4">
             {options.map((pid, idx) => {
               const meta = POWER_UP_METADATA[pid];
               const rColor = RARITY_COLORS[meta.rarity];
               const isSelected = pickedId === pid;
+              const sheenTier =
+                meta.rarity === 'RARE'
+                  ? 'POLYCHROME'
+                  : meta.rarity === 'UNCOMMON'
+                  ? 'HOLO'
+                  : 'GLOSS';
+
               return (
-                <CardMotion
-                  key={pid}
-                  index={idx}
-                  selected={isSelected}
-                  holo
-                  onClick={() => {
-                    sfx.hoverTick();
-                    setPickedId(pid);
-                  }}
-                >
-                  <div
-                    className={`flex w-44 cursor-pointer flex-col justify-between bg-[#101018] p-3 text-left ${
-                      isSelected
-                        ? 'ring-2 ring-white ring-offset-2 ring-offset-[#09090D]'
-                        : ''
-                    }`}
-                    style={{
-                      border: `3px solid ${rColor}`,
-                      boxShadow: `0 0 18px ${rColor}55, 4px 4px 0 0 #000`,
+                <div key={pid} className="flex w-44 flex-col items-center gap-2">
+                  <CardMotion
+                    index={idx}
+                    selected={isSelected}
+                    sheenTier={sheenTier}
+                    onClick={() => {
+                      audioEngine.hoverTick();
+                      setPickedId(pid);
                     }}
                   >
+                    <div
+                      className={`cursor-pointer ${
+                        isSelected
+                          ? 'ring-2 ring-white ring-offset-2 ring-offset-[#09090D]'
+                          : ''
+                      }`}
+                    >
+                      <PowerUpArtwork id={pid} scale={2} />
+                    </div>
+                  </CardMotion>
+                  <div className="w-full border border-[#2B2B3D] bg-[#0D0D14] p-2 text-left">
                     <div className="flex items-center justify-between">
                       <span
-                        className="font-pixel text-[7px]"
+                        className="truncate font-pixel text-[8px]"
+                        style={{ color: meta.color }}
+                      >
+                        {meta.name}
+                      </span>
+                      <span
+                        className="font-pixel text-[6px]"
                         style={{ color: rColor }}
                       >
                         {meta.rarity}
                       </span>
-                      {meta.oneUse && (
-                        <span className="border border-[#FF2A55] px-1 py-0.5 font-pixel text-[6px] text-[#FF2A55]">
-                          1-USE
-                        </span>
-                      )}
                     </div>
-
-                    <div className="my-3 flex justify-center">
-                      <PowerUpArtwork id={pid} size={52} />
-                    </div>
-
-                    <div
-                      className="font-pixel text-[9px] leading-tight"
-                      style={{ color: meta.color }}
-                    >
-                      {meta.name}
-                    </div>
-
-                    <p className="mt-2 font-retro text-base leading-snug text-slate-200">
+                    <p className="mt-1 font-retro text-sm leading-snug text-slate-200">
                       {meta.description}
                     </p>
                   </div>
-                </CardMotion>
+                </div>
               );
             })}
           </div>
 
-          {/* Full 3/3 Tray Permanent Exile Replacement Selector */}
           {needsReplace && (
             <div className="mt-5 border-2 border-[#FF2A55] bg-[#260911] p-3.5">
               <div className="font-pixel text-[9px] text-[#FF2A55]">
@@ -259,7 +277,7 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
                           : 'border-[#3A2229] bg-[#140B0F]'
                       }`}
                     >
-                      <PowerUpArtwork id={cid} size={28} />
+                      <PowerUpArtwork id={cid} size={46} />
                       <div>
                         <div className="font-pixel text-[8px] text-white">
                           {cm.name}
@@ -289,9 +307,9 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
               onClick={() => {
                 if (!pickedId) return;
                 if (needsReplace && replaceId) {
-                  sfx.exileShatter();
+                  audioEngine.exileShatter();
                 } else {
-                  sfx.powerUpPop();
+                  audioEngine.powerUpPop();
                 }
                 onEquip(pickedId, replaceId ?? undefined);
               }}

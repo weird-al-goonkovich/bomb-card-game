@@ -1,10 +1,13 @@
 {
   "name": "@bomb/client",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "scripts": {
+    "generate:sprites": "npx tsx scripts/generateSprites.ts",
+    "predev": "npm run generate:sprites",
     "dev": "vite",
+    "prebuild": "npm run generate:sprites",
     "build": "tsc && vite build",
     "preview": "vite preview"
   },
