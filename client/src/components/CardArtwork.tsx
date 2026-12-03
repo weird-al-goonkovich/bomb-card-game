@@ -412,6 +412,76 @@ export const CardArtwork: React.FC<CardArtworkProps> = ({
           <rect x="9" y="9" width="1" height="1" fill="#00F0FF" />
         </>
       )}
+
+      {type === 'POWER_UP' && (
+        <>
+          {/* Foil Gold Booster Pack */}
+          <rect x="3" y="1" width="10" height="2" fill={accent} />
+          <rect x="4" y="3" width="8" height="10" fill="#2B1F04" />
+          <rect x="3" y="3" width="1" height="10" fill={accent} />
+          <rect x="12" y="3" width="1" height="10" fill={accent} />
+          <rect x="3" y="13" width="10" height="2" fill={accent} />
+          {/* Inner Lightning Star */}
+          <rect x="7" y="4" width="2" height="8" fill="#FFF066" />
+          <rect x="5" y="7" width="6" height="2" fill="#FFF066" />
+          <rect x="7" y="7" width="2" height="2" fill="#FFFFFF" />
+        </>
+      )}
+
+      {type === 'MEGA_PACK' && (
+        <>
+          {/* Crowned Wide Foil Mega Booster */}
+          <rect x="2" y="1" width="2" height="2" fill="#FFFFFF" />
+          <rect x="7" y="1" width="2" height="2" fill="#FFFFFF" />
+          <rect x="12" y="1" width="2" height="2" fill="#FFFFFF" />
+          <rect x="2" y="3" width="12" height="2" fill={accent} />
+          <rect x="2" y="5" width="12" height="8" fill="#3B1D00" />
+          <rect x="2" y="5" width="1" height="8" fill={accent} />
+          <rect x="13" y="5" width="1" height="8" fill={accent} />
+          <rect x="2" y="13" width="12" height="2" fill={accent} />
+          {/* Holographic Diamond Core */}
+          <rect x="7" y="6" width="2" height="6" fill="#00F0FF" />
+          <rect x="5" y="8" width="6" height="2" fill="#D946EF" />
+          <rect x="7" y="8" width="2" height="2" fill="#FFFFFF" />
+        </>
+      )}
+
+      {type === 'SUPPLY_DROP' && (
+        <>
+          {/* Parachute Canopy */}
+          <rect x="4" y="1" width="8" height="2" fill={accent} />
+          <rect x="2" y="3" width="12" height="2" fill="#FFF066" />
+          <rect x="3" y="5" width="1" height="3" fill="#CBD5E1" />
+          <rect x="12" y="5" width="1" height="3" fill="#CBD5E1" />
+          <rect x="7" y="5" width="2" height="3" fill="#CBD5E1" />
+          {/* Gold Supply Crate */}
+          <rect x="4" y="8" width="8" height="6" fill="#2E2004" />
+          <rect x="4" y="8" width="8" height="1" fill={accent} />
+          <rect x="4" y="13" width="8" height="1" fill={accent} />
+          <rect x="4" y="8" width="1" height="6" fill={accent} />
+          <rect x="11" y="8" width="1" height="6" fill={accent} />
+          <rect x="7" y="9" width="2" height="4" fill="#39FF14" />
+          <rect x="6" y="10" width="4" height="2" fill="#39FF14" />
+        </>
+      )}
+
+      {type === 'POWER_SIPHON' && (
+        <>
+          {/* Siphon Vortex Beam */}
+          <rect x="2" y="2" width="4" height="4" fill="#D946EF" />
+          <rect x="3" y="3" width="2" height="2" fill="#FFFFFF" />
+          {/* Energy Drain Stream */}
+          <rect x="6" y="5" width="2" height="2" fill={accent} />
+          <rect x="8" y="7" width="2" height="2" fill="#FF2A55" />
+          <rect x="10" y="9" width="2" height="2" fill={accent} />
+          {/* Siphon Claw / Receiver */}
+          <rect x="10" y="10" width="5" height="4" fill="#2B1F04" />
+          <rect x="10" y="10" width="5" height="1" fill={accent} />
+          <rect x="10" y="13" width="5" height="1" fill={accent} />
+          <rect x="14" y="10" width="1" height="4" fill={accent} />
+          <rect x="12" y="11" width="2" height="2" fill="#FFF066" />
+        </>
+      )}
     </svg>
   );
 };

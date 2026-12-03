@@ -19,10 +19,6 @@ body,
   width: 100%;
   min-height: 100vh;
   background-color: #09090d;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-  background-size: 16px 16px;
   font-family: 'VT323', 'Silkscreen', monospace;
   overflow-x: hidden;
 }
@@ -35,9 +31,95 @@ body,
   font-family: 'VT323', 'Silkscreen', monospace;
 }
 
+/* Balatro-style dark swirling radial arena backdrop */
+@keyframes vortexSpin {
+  0% {
+    transform: translate(-50%, -50%) rotate(0deg) scale(1);
+  }
+  50% {
+    transform: translate(-50%, -50%) rotate(180deg) scale(1.06);
+  }
+  100% {
+    transform: translate(-50%, -50%) rotate(360deg) scale(1);
+  }
+}
+
+.arena-bg {
+  position: relative;
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    #1f112a 0%,
+    #140d1d 42%,
+    #09090d 82%
+  );
+  overflow: hidden;
+}
+
+.arena-vortex {
+  pointer-events: none;
+  position: fixed;
+  left: 50%;
+  top: 46%;
+  width: 130vmax;
+  height: 130vmax;
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 42, 85, 0.05),
+    rgba(0, 240, 255, 0.04),
+    rgba(217, 70, 239, 0.06),
+    rgba(255, 215, 0, 0.03),
+    rgba(255, 42, 85, 0.05)
+  );
+  filter: blur(48px);
+  animation: vortexSpin 36s linear infinite;
+  z-index: 0;
+}
+
+/* Optional CRT Scanline Overlay */
+.crt-overlay {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.18) 0px,
+    rgba(0, 0, 0, 0.18) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+/* Diagonal pixel-holographic sheen for boosters, bombs & power-ups */
+@keyframes holoSweep {
+  0% {
+    background-position: -150% 0;
+  }
+  100% {
+    background-position: 250% 0;
+  }
+}
+
+.holo-sheen::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.12) 38%,
+    rgba(0, 240, 255, 0.14) 46%,
+    rgba(255, 215, 0, 0.16) 54%,
+    transparent 70%
+  );
+  background-size: 220% 220%;
+  animation: holoSweep 4.5s steps(14) infinite;
+}
+
 /* Crisp stepped 8-bit pixel borders */
 .pixel-panel {
-  background-color: #14141c;
+  background-color: rgba(20, 20, 28, 0.94);
   border: 3px solid #2b2b3d;
   box-shadow:
     inset 0 0 0 2px #09090d,
@@ -49,15 +131,15 @@ body,
   border: 3px solid var(--card-accent, #00f0ff);
   box-shadow:
     inset 0 0 0 2px #09090d,
-    0 0 12px color-mix(in srgb, var(--card-accent, #00f0ff) 35%, transparent),
+    0 0 12px color-mix(in srgb, var(--card-accent, #00f0ff) 38%, transparent),
     4px 4px 0 0 #000000;
 }
 
 .pixel-card:hover {
   box-shadow:
     inset 0 0 0 2px #09090d,
-    0 0 22px color-mix(in srgb, var(--card-accent, #00f0ff) 75%, transparent),
-    4px 4px 0 0 #000000;
+    0 0 24px color-mix(in srgb, var(--card-accent, #00f0ff) 80%, transparent),
+    5px 5px 0 0 #000000;
 }
 
 .pixel-btn {
@@ -72,7 +154,7 @@ body,
 }
 
 .pixel-btn:hover:not(:disabled) {
-  filter: brightness(1.15);
+  filter: brightness(1.16);
   transform: translate(-1px, -1px);
 }
 
@@ -88,7 +170,6 @@ body,
   cursor: not-allowed;
 }
 
-/* Custom thin pixel scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

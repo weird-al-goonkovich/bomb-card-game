@@ -1,10 +1,13 @@
 import {
   ALL_CARD_TYPES,
+  BOOSTER_CARD_TYPES,
   type CardGroup,
   type CardMetadata,
   type CardType,
   type DeckConfig,
   type DeckValidationResult,
+  type GameMode,
+  type RoomSettings,
 } from './types.js';
 
 export const GROUP_COLORS: Record<CardGroup, string> = {
@@ -14,6 +17,7 @@ export const GROUP_COLORS: Record<CardGroup, string> = {
   DRAW_RISK: '#39FF14',
   CONTROL: '#D946EF',
   CHAOS: '#F8FAFC',
+  BOOSTER: '#FFD700',
 };
 
 export const GROUP_LABELS: Record<CardGroup, string> = {
@@ -23,7 +27,19 @@ export const GROUP_LABELS: Record<CardGroup, string> = {
   DRAW_RISK: 'DRAW RISK',
   CONTROL: 'CONTROL & INTEL',
   CHAOS: 'GLOBAL CHAOS',
+  BOOSTER: 'CHAOS BOOSTERS',
 };
+
+export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
+  gameMode: 'CHAOS',
+  maxPlayers: 8,
+  reactionTimerSec: 8,
+  turnTimerSec: 30,
+};
+
+export function isBoosterCardType(type: CardType): boolean {
+  return (BOOSTER_CARD_TYPES as readonly string[]).includes(type);
+}
 
 export const CARD_METADATA: Record<CardType, CardMetadata> = {
   BOMB: {
@@ -51,7 +67,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     defaultCount: 6,
     description:
       'Neutralizes an active or incoming Bomb and stores that Bomb safely in your hand for future deployment.',
-    counterRules: 'Playable only in reaction to a Bomb.',
+    counterRules: 'Playable only in reaction to a Bomb (allowed even while BLOCKED).',
     canPlayInActionPhase: false,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -65,9 +81,9 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DEFENSE,
     defaultCount: 6,
     description:
-      'Deflects an incoming targeted aggressive card (SKIP, BLOCK, GRAB, DONATION, REVEAL, BOMB, or MIRROR) back to the sender.',
+      'Deflects an incoming targeted aggressive card (SKIP, BLOCK, GRAB, DONATION, REVEAL, POWER SIPHON, BOMB, or MIRROR) back to the sender.',
     counterRules:
-      'Counterable by MIRROR or DISABLE. Cannot Mirror RESET or UNIVERSAL DRAW.',
+      'Counterable by MIRROR or DISABLE. Cannot Mirror global cards. Allowed even while BLOCKED.',
     canPlayInActionPhase: false,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -82,7 +98,8 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     defaultCount: 5,
     description:
       'Cancels the top non-Bomb card on the reaction stack, OR clears active SKIP / BLOCK status effects on yourself during your turn.',
-    counterRules: 'Cannot disable a BOMB. Counterable by DISABLE.',
+    counterRules:
+      'Cannot disable a BOMB. Counterable by DISABLE. Allowed even while BLOCKED.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -111,7 +128,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.AGGRESSIVE,
     defaultCount: 4,
     description:
-      'Locks the next alive player in turn direction so they cannot play or deploy cards during their own action phase.',
+      'Prevents the next alive player from initiating proactive plays during their ACTION PHASE. Reactions & defenses remain fully allowed.',
     counterRules: 'Counterable by MIRROR or DISABLE. Cleared by DISABLE on self.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -311,18 +328,86 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     isGlobal: true,
     isTargetedAggressive: false,
   },
+  POWER_UP: {
+    type: 'POWER_UP',
+    label: 'POWER-UP PACK',
+    shortLabel: 'BOOSTER',
+    group: 'BOOSTER',
+    color: GROUP_COLORS.BOOSTER,
+    defaultCount: 10,
+    description:
+      'CHAOS: Opens a 3-card unique Power-Up Booster Pack. Equip 1 Power-Up (or skip). Unchosen options return to the Booster Pile.',
+    counterRules: 'Counterable by DISABLE. Cannot be MIRRORED.',
+    canPlayInActionPhase: true,
+    canPlayInReactionPhase: false,
+    isGlobal: false,
+    isTargetedAggressive: false,
+    isBoosterOnly: true,
+  },
+  MEGA_PACK: {
+    type: 'MEGA_PACK',
+    label: 'MEGA PACK',
+    shortLabel: 'MEGA PK',
+    group: 'BOOSTER',
+    color: GROUP_COLORS.BOOSTER,
+    defaultCount: 4,
+    description:
+      'CHAOS: Opens a 5-card Mega Booster Pack prioritizing at least 2 RARE Power-Ups. Equip 1 (or skip). Unchosen options shuffle back.',
+    counterRules: 'Counterable by DISABLE. Cannot be MIRRORED.',
+    canPlayInActionPhase: true,
+    canPlayInReactionPhase: false,
+    isGlobal: false,
+    isTargetedAggressive: false,
+    isBoosterOnly: true,
+  },
+  SUPPLY_DROP: {
+    type: 'SUPPLY_DROP',
+    label: 'SUPPLY DROP',
+    shortLabel: 'SUPPLY',
+    group: 'BOOSTER',
+    color: GROUP_COLORS.BOOSTER,
+    defaultCount: 3,
+    description:
+      'CHAOS GLOBAL: Sequentially deals a 3-card Power-Up Pack to every alive player starting with the caster in turn direction.',
+    counterRules: 'Global: any alive player may DISABLE. Cannot be MIRRORED.',
+    canPlayInActionPhase: true,
+    canPlayInReactionPhase: false,
+    isGlobal: true,
+    isTargetedAggressive: false,
+    isBoosterOnly: true,
+  },
+  POWER_SIPHON: {
+    type: 'POWER_SIPHON',
+    label: 'POWER SIPHON',
+    shortLabel: 'SIPHON',
+    group: 'BOOSTER',
+    color: GROUP_COLORS.BOOSTER,
+    defaultCount: 3,
+    description:
+      'CHAOS ATTACK: Choose an opponent holding a Power-Up and steal a specific Power-Up from their tray. Unplayable if no opponent has one.',
+    counterRules: 'Counterable by MIRROR (steals from caster instead) or DISABLE.',
+    canPlayInActionPhase: true,
+    canPlayInReactionPhase: false,
+    isGlobal: false,
+    isTargetedAggressive: true,
+    isBoosterOnly: true,
+  },
 };
 
-export function createDefaultDeckConfig(): DeckConfig {
+export function createDefaultDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
   const config = {} as DeckConfig;
   for (const type of ALL_CARD_TYPES) {
-    config[type] = CARD_METADATA[type].defaultCount;
+    if (mode === 'CLASSIC' && isBoosterCardType(type)) {
+      config[type] = 0;
+    } else {
+      config[type] = CARD_METADATA[type].defaultCount;
+    }
   }
   return config;
 }
 
-export function createChaosDeckConfig(): DeckConfig {
-  return {
+export function createChaosDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
+  const base: DeckConfig = {
     BOMB: 12,
     DEFUSE: 10,
     MIRROR: 10,
@@ -342,12 +427,40 @@ export function createChaosDeckConfig(): DeckConfig {
     ULTRA_DRAW: 4,
     UNIVERSAL_DRAW: 4,
     RESET: 4,
+    POWER_UP: mode === 'CLASSIC' ? 0 : 12,
+    MEGA_PACK: mode === 'CLASSIC' ? 0 : 6,
+    SUPPLY_DROP: mode === 'CLASSIC' ? 0 : 4,
+    POWER_SIPHON: mode === 'CLASSIC' ? 0 : 5,
   };
+  return base;
+}
+
+export function autoScaleDeckConfig(
+  playerCount: number,
+  mode: GameMode
+): DeckConfig {
+  const p = Math.max(2, Math.min(8, playerCount));
+  const scale = p <= 4 ? 1 : p <= 6 ? 1.4 : 1.75;
+  const base = createDefaultDeckConfig(mode);
+  const scaled = {} as DeckConfig;
+
+  for (const type of ALL_CARD_TYPES) {
+    if (mode === 'CLASSIC' && isBoosterCardType(type)) {
+      scaled[type] = 0;
+    } else {
+      scaled[type] = Math.max(1, Math.round(base[type] * scale));
+    }
+  }
+  // Ensure at least playerCount + 2 Bombs for exciting 6-8p matches
+  scaled.BOMB = Math.max(scaled.BOMB, p + 2);
+  scaled.DEFUSE = Math.max(scaled.DEFUSE, p + 2);
+  return scaled;
 }
 
 export function validateDeckConfig(
   config: DeckConfig,
-  playerCount: number
+  playerCount: number,
+  gameMode: GameMode = 'CHAOS'
 ): DeckValidationResult {
   const errors: string[] = [];
   let totalCards = 0;
@@ -358,6 +471,9 @@ export function validateDeckConfig(
     if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) {
       errors.push(`${type} count must be a non-negative integer`);
       continue;
+    }
+    if (gameMode === 'CLASSIC' && isBoosterCardType(type) && val > 0) {
+      errors.push(`${type} must be 0 in CLASSIC mode`);
     }
     totalCards += val;
     if (type !== 'BOMB') {
@@ -376,8 +492,10 @@ export function validateDeckConfig(
       `Need at least ${requiredNonBombCards} non-Bomb cards for ${effectivePlayers} players (currently ${nonBombCards})`
     );
   }
-  if (totalCards > 200) {
-    errors.push(`Total deck size cannot exceed 200 cards (currently ${totalCards})`);
+  if (totalCards > 300) {
+    errors.push(
+      `Total deck size cannot exceed 300 cards (currently ${totalCards})`
+    );
   }
 
   return {

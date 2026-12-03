@@ -1,0 +1,1357 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  CARD_METADATA,
+  GROUP_LABELS,
+  POWER_UP_METADATA,
+  RARITY_COLORS,
+  type CardInstance,
+  type ChoiceSubmissionPayload,
+  type PlayerPublicView,
+  type PowerUpId,
+  type SanitizedGameState,
+} from '@bomb/shared';
+import { CardArtwork } from './CardArtwork';
+import { PowerUpArtwork } from './PowerUpArtwork';
+import { CardTile } from './CardTile';
+import {
+  BombImpactOverlay,
+  BoosterPackModal,
+  type PowerUpCalloutEvent,
+} from './JuiceEffects';
+import { sfx } from '../sfx';
+
+interface GameTableProps {
+  gameState: SanitizedGameState;
+  connected: boolean;
+  banner: { message: string; tone: string } | null;
+  toast: string | null;
+  callouts: PowerUpCalloutEvent[];
+  bombImpactActive: boolean;
+  onPlayCard: (cardId: string) => void;
+  onReactCard: (cardId: string) => void;
+  onAcceptReaction: () => void;
+  onSubmitChoice: (payload: ChoiceSubmissionPayload) => void;
+  onReorderPowerUps: (fromIndex: number, toIndex: number) => void;
+  onEndTurn: () => void;
+  onRestart: () => void;
+  onOpenSettings: () => void;
+  onLeave: () => void;
+}
+
+const PixelAvatarSvg: React.FC<{ isBot: boolean; alive: boolean; seed: number }> = ({
+  isBot,
+  alive,
+  seed,
+}) => {
+  const colors = ['#00F0FF', '#FF9900', '#39FF14', '#D946EF', '#FFD700', '#FF2A55'];
+  const c = alive ? colors[seed % colors.length] : '#475569';
+  return (
+    <svg width="26" height="26" viewBox="0 0 12 12" shapeRendering="crispEdges">
+      <rect x="2" y="2" width="8" height="8" fill="#101016" />
+      <rect x="2" y="2" width="8" height="1" fill={c} />
+      <rect x="2" y="9" width="8" height="1" fill={c} />
+      <rect x="2" y="2" width="1" height="8" fill={c} />
+      <rect x="9" y="2" width="1" height="8" fill={c} />
+      {isBot ? (
+        <>
+          <rect x="5" y="0" width="2" height="2" fill={c} />
+          <rect x="4" y="4" width="1" height="2" fill="#FFFFFF" />
+          <rect x="7" y="4" width="1" height="2" fill="#FFFFFF" />
+          <rect x="4" y="7" width="4" height="1" fill={c} />
+        </>
+      ) : (
+        <>
+          <rect x="4" y="4" width="1" height="1" fill="#FFFFFF" />
+          <rect x="7" y="4" width="1" height="1" fill="#FFFFFF" />
+          <rect x="4" y="7" width="4" height="1" fill="#FFFFFF" />
+        </>
+      )}
+    </svg>
+  );
+};
+
+function deterministicAngle(id: string): number {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    hash = (hash * 31 + id.charCodeAt(i)) % 29;
+  }
+  return hash - 14; // -14deg to +14deg
+}
+
+export const GameTable: React.FC<GameTableProps> = ({
+  gameState,
+  connected,
+  banner,
+  toast,
+  callouts,
+  bombImpactActive,
+  onPlayCard,
+  onReactCard,
+  onAcceptReaction,
+  onSubmitChoice,
+  onReorderPowerUps,
+  onEndTurn,
+  onRestart,
+  onOpenSettings,
+  onLeave,
+}) => {
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [showLog, setShowLog] = useState(false);
+  const [showExiledModal, setShowExiledModal] = useState(false);
+  const [nowMs, setNowMs] = useState(Date.now());
+  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const prevTickSec = useRef<number>(-1);
+
+  const isChaos = gameState.settings.gameMode === 'CHAOS';
+  const me = useMemo(
+    () => gameState.players.find((p) => p.id === gameState.myId) ?? null,
+    [gameState]
+  );
+
+  // Live timer ticker for reaction countdown & turn timer
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 90);
+    return () => clearInterval(id);
+  }, []);
+
+  // Countdown tick SFX during last 3s of reaction window
+  useEffect(() => {
+    if (gameState.phase !== 'REACTION_PHASE' || !gameState.reactionDeadline) {
+      prevTickSec.current = -1;
+      return;
+    }
+    const remSec = Math.ceil((gameState.reactionDeadline - nowMs) / 1000);
+    if (remSec > 0 && remSec <= 3 && remSec !== prevTickSec.current) {
+      prevTickSec.current = remSec;
+      sfx.countdownTick();
+    }
+  }, [gameState.phase, gameState.reactionDeadline, nowMs]);
+
+  useEffect(() => {
+    if (selectedCardId && !gameState.myHand.some((c) => c.id === selectedCardId)) {
+      setSelectedCardId(null);
+    }
+  }, [gameState.myHand, selectedCardId]);
+
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [gameState.logs.length, showLog]);
+
+  // Arrange opponents in turn order starting after local player
+  const opponents = useMemo(() => {
+    const order = gameState.turnOrder;
+    const myIdx = order.indexOf(gameState.myId);
+    const ordered: PlayerPublicView[] = [];
+    for (let step = 1; step < order.length; step++) {
+      const pid = order[(myIdx + step) % order.length];
+      const p = gameState.players.find((x) => x.id === pid);
+      if (p) ordered.push(p);
+    }
+    return ordered;
+  }, [gameState.turnOrder, gameState.players, gameState.myId]);
+
+  const selectedCard: CardInstance | null = useMemo(
+    () => gameState.myHand.find((c) => c.id === selectedCardId) ?? null,
+    [gameState.myHand, selectedCardId]
+  );
+
+  const isMyTurn = Boolean(
+    gameState.phase === 'ACTION_PHASE' &&
+      gameState.activePlayerId === gameState.myId &&
+      me?.alive
+  );
+
+  const topStack =
+    gameState.actionStack.length > 0
+      ? gameState.actionStack[gameState.actionStack.length - 1]
+      : null;
+
+  const isEligibleAcceptor = Boolean(
+    gameState.phase === 'REACTION_PHASE' &&
+      gameState.reactionEligiblePlayerIds.includes(gameState.myId) &&
+      !gameState.reactionAcceptedIds.includes(gameState.myId)
+  );
+
+  const canIReact = Boolean(
+    gameState.phase === 'REACTION_PHASE' &&
+      me?.alive &&
+      topStack &&
+      !gameState.reactionAcceptedIds.includes(gameState.myId)
+  );
+
+  // BLOCK rule UI clarity: check whether a card in hand is currently playable
+  const getCardPlayability = (
+    card: CardInstance
+  ): { playable: boolean; reason?: string } => {
+    if (!me?.alive) return { playable: false, reason: 'ELIMINATED' };
+
+    if (gameState.phase === 'REACTION_PHASE' && topStack) {
+      // BLOCK NEVER restricts REACTION_PHASE!
+      if (topStack.card.type === 'BOMB') {
+        if (topStack.targetId !== gameState.myId) {
+          return { playable: false, reason: 'ONLY BOMB TARGET CAN REACT' };
+        }
+        if (card.type === 'DEFUSE' || card.type === 'BOMB') {
+          return { playable: true };
+        }
+        if (card.type === 'MIRROR' && topStack.source === 'PLAY') {
+          return { playable: true };
+        }
+        return { playable: false, reason: 'USE DEFUSE, MIRROR, OR BOMB' };
+      }
+      if (card.type === 'DISABLE' && topStack.actorId !== gameState.myId) {
+        return { playable: true };
+      }
+      if (
+        card.type === 'MIRROR' &&
+        !topStack.isGlobal &&
+        topStack.targetId === gameState.myId &&
+        topStack.card.type !== 'DISABLE'
+      ) {
+        return { playable: true };
+      }
+      return { playable: false, reason: 'NOT A VALID REACTION FOR THIS STACK' };
+    }
+
+    if (!isMyTurn) {
+      return { playable: false, reason: 'WAIT FOR YOUR TURN' };
+    }
+
+    if (card.type === 'DEFUSE' || card.type === 'MIRROR') {
+      return { playable: false, reason: 'REACTION CARD ONLY' };
+    }
+
+    if (card.type === 'DISABLE') {
+      if (me.blocked || me.skipDraw) {
+        return { playable: true };
+      }
+      return {
+        playable: false,
+        reason: 'REACTION CARD (OR SELF-CLEANSE BLOCK/SKIP)',
+      };
+    }
+
+    if (me.blocked) {
+      if ((me.bypassRemaining ?? 0) > 0) {
+        return { playable: true };
+      }
+      return {
+        playable: false,
+        reason:
+          'BLOCKED - CANNOT INITIATE PLAYS; REACTIONS STILL ALLOWED',
+      };
+    }
+
+    if (card.type === 'JUNKYARD' && gameState.discardCount === 0) {
+      return { playable: false, reason: 'DISCARD PILE IS EMPTY' };
+    }
+
+    if (
+      card.type === 'POWER_SIPHON' &&
+      !opponents.some((o) => o.alive && o.powerUps.length > 0)
+    ) {
+      return { playable: false, reason: 'NO OPPONENT HOLDS A POWER-UP' };
+    }
+
+    return { playable: true };
+  };
+
+  const getPlayerName = (id: string | null | undefined) => {
+    if (!id) return 'SYSTEM';
+    return gameState.players.find((p) => p.id === id)?.name ?? id;
+  };
+
+  // Reaction quick-action cards in hand (works even when BLOCKED!)
+  const quickDefuse = gameState.myHand.find((c) => c.type === 'DEFUSE');
+  const quickMirror = gameState.myHand.find((c) => c.type === 'MIRROR');
+  const quickDisable = gameState.myHand.find((c) => c.type === 'DISABLE');
+  const quickBomb = gameState.myHand.find((c) => c.type === 'BOMB');
+
+  const reactionPct = useMemo(() => {
+    if (!gameState.reactionDeadline) return 0;
+    const rem = Math.max(0, gameState.reactionDeadline - nowMs);
+    const dur = Math.max(1000, gameState.reactionDurationMs || 8000);
+    return Math.min(100, (rem / dur) * 100);
+  }, [gameState.reactionDeadline, gameState.reactionDurationMs, nowMs]);
+
+  const reactionSec = useMemo(() => {
+    if (!gameState.reactionDeadline) return '0.0';
+    return (Math.max(0, gameState.reactionDeadline - nowMs) / 1000).toFixed(1);
+  }, [gameState.reactionDeadline, nowMs]);
+
+  const turnPct = useMemo(() => {
+    if (!gameState.turnDeadline || gameState.settings.turnTimerSec <= 0) {
+      return 0;
+    }
+    const rem = Math.max(0, gameState.turnDeadline - nowMs);
+    return Math.min(100, (rem / (gameState.settings.turnTimerSec * 1000)) * 100);
+  }, [gameState.turnDeadline, gameState.settings.turnTimerSec, nowMs]);
+
+  const isChoiceForMe =
+    gameState.phase === 'PENDING_CHOICE' &&
+    gameState.pendingChoice?.actorId === gameState.myId;
+
+  const isSiphonPicking =
+    isChoiceForMe && gameState.pendingChoice?.type === 'POWER_SIPHON_PICK';
+
+  return (
+    <motion.div
+      animate={
+        bombImpactActive
+          ? { x: [0, -10, 10, -8, 8, -4, 4, 0], y: [0, 6, -6, 4, -4, 0] }
+          : { x: 0, y: 0 }
+      }
+      transition={{ duration: 0.45 }}
+      className="arena-bg flex min-h-screen flex-col justify-between p-2 sm:p-3"
+    >
+      <div className="arena-vortex" />
+      <BombImpactOverlay active={bombImpactActive} />
+
+      {/* Floating Banner */}
+      <AnimatePresence>
+        {banner && (
+          <motion.div
+            initial={{ y: -44, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: -44, opacity: 0 }}
+            className="pointer-events-none fixed left-1/2 top-4 z-50 -translate-x-1/2 border-4 border-[#FFD700] bg-[#0D0D14] px-5 py-2.5 text-center shadow-[0_0_24px_rgba(255,215,0,0.45)]"
+          >
+            <span className="font-pixel text-[10px] text-white sm:text-xs">
+              {banner.message}
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Top Compact HUD Bar */}
+      <header className="pixel-panel relative z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <div className="flex items-center gap-2.5">
+          <CardArtwork type="BOMB" size={26} />
+          <span className="font-pixel text-xs text-[#FF2A55] sm:text-sm">
+            BOMB! v2
+          </span>
+          <span className="border-2 border-[#2B2B3D] bg-[#09090D] px-2 py-0.5 font-pixel text-[8px] text-[#39FF14]">
+            {gameState.roomCode}
+          </span>
+          <span className="border-2 border-[#FFD700]/60 bg-[#1B1404] px-2 py-0.5 font-pixel text-[8px] text-[#FFD700]">
+            {gameState.settings.gameMode}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span
+            className={`font-pixel text-[8px] ${
+              connected ? 'text-[#39FF14]' : 'text-[#FF2A55]'
+            }`}
+          >
+            {connected ? 'LIVE' : 'SYNC...'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowLog((v) => !v)}
+            className="pixel-btn bg-[#101016] px-2.5 py-1 text-[8px] text-[#00F0FF]"
+          >
+            LOG ({gameState.logs.length})
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="pixel-btn bg-[#101016] px-2.5 py-1 text-[8px] text-[#F8FAFC]"
+          >
+            CFG
+          </button>
+          <button
+            type="button"
+            onClick={onLeave}
+            className="pixel-btn bg-[#101016] px-2.5 py-1 text-[8px] text-[#FF2A55]"
+          >
+            EXIT
+          </button>
+        </div>
+      </header>
+
+      {/* UNO Online Upper Radial Arc for 1-7 Opponents */}
+      <section className="relative z-10 mx-auto my-2 flex w-full max-w-6xl flex-wrap items-start justify-center gap-2 sm:gap-3">
+        {opponents.map((opp, idx) => {
+          const isActive = gameState.activePlayerId === opp.id;
+          const oppCallouts = callouts.filter((c) => c.playerId === opp.id);
+          const visibleCardBacks = Math.min(6, opp.handCount ?? 4);
+          return (
+            <div
+              key={opp.id}
+              className={`pixel-panel relative flex w-[160px] flex-col gap-1.5 p-2 transition-all sm:w-[192px] ${
+                !opp.alive
+                  ? 'border-[#33141C] opacity-45'
+                  : isActive
+                  ? 'border-[#39FF14] shadow-[0_0_18px_rgba(57,255,20,0.45)]'
+                  : 'border-[#2B2B3D]'
+              }`}
+            >
+              {/* Floating Power-Up Callouts */}
+              <AnimatePresence>
+                {oppCallouts.map((c) => (
+                  <motion.div
+                    key={c.uid}
+                    initial={{ y: 8, opacity: 0, scale: 0.7 }}
+                    animate={{ y: -22, opacity: 1, scale: 1.15 }}
+                    exit={{ y: -42, opacity: 0 }}
+                    className="pointer-events-none absolute -top-2 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap border-2 border-[#FFD700] bg-[#09090D] px-2 py-0.5 font-pixel text-[8px] text-[#FFD700]"
+                  >
+                    {c.label}
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+
+              {/* Avatar + Name + Card Count */}
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <PixelAvatarSvg isBot={opp.isBot} alive={opp.alive} seed={idx} />
+                  <span className="truncate font-pixel text-[8px] text-white">
+                    {opp.name}
+                  </span>
+                </div>
+                <span className="border border-[#00F0FF] bg-[#09090D] px-1.5 py-0.5 font-pixel text-[8px] text-[#00F0FF]">
+                  {opp.handCount === null ? '?' : opp.handCount}
+                </span>
+              </div>
+
+              {/* Active Turn Countdown Bar */}
+              {isActive &&
+                opp.alive &&
+                gameState.settings.turnTimerSec > 0 &&
+                gameState.turnDeadline && (
+                  <div className="h-1.5 w-full bg-[#09090D]">
+                    <div
+                      className="h-full bg-[#39FF14] transition-all duration-100"
+                      style={{ width: `${turnPct}%` }}
+                    />
+                  </div>
+                )}
+
+              {/* Fanned Face-Down Card Backs */}
+              {opp.alive && (
+                <div className="flex h-7 items-center justify-center">
+                  {Array.from({ length: visibleCardBacks }).map((_, ci) => {
+                    const rot = (ci - (visibleCardBacks - 1) / 2) * 8;
+                    return (
+                      <div
+                        key={ci}
+                        style={{
+                          transform: `rotate(${rot}deg)`,
+                          marginLeft: ci === 0 ? 0 : -8,
+                        }}
+                        className="h-6 w-4 border border-[#3B3B55] bg-[#161626]"
+                      />
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Status Pills */}
+              <div className="flex flex-wrap gap-1">
+                {!opp.alive && (
+                  <span className="bg-[#FF2A55] px-1.5 py-0.5 font-pixel text-[6px] text-white">
+                    ELIMINATED
+                  </span>
+                )}
+                {opp.blocked && (
+                  <span className="bg-[#FF9900] px-1.5 py-0.5 font-pixel text-[6px] text-black">
+                    BLOCKED
+                  </span>
+                )}
+                {opp.skipDraw && (
+                  <span className="bg-[#00F0FF] px-1.5 py-0.5 font-pixel text-[6px] text-black">
+                    SKIPPED
+                  </span>
+                )}
+              </div>
+
+              {/* Opponent 3-Slot Compact Power-Up Tray (Chaos Mode) */}
+              {isChaos && opp.alive && (
+                <div className="flex items-center gap-1 border-t border-[#232333] pt-1.5">
+                  {[0, 1, 2].map((slot) => {
+                    const pid = opp.powerUps[slot];
+                    if (!pid) {
+                      return (
+                        <div
+                          key={slot}
+                          className="h-7 w-7 border border-dashed border-[#2B2B3D] bg-[#0B0B12]"
+                        />
+                      );
+                    }
+                    const pm = POWER_UP_METADATA[pid];
+                    const canSiphonThis =
+                      isSiphonPicking &&
+                      gameState.pendingChoice?.type === 'POWER_SIPHON_PICK' &&
+                      gameState.pendingChoice.targets.some(
+                        (t) => t.playerId === opp.id && t.powerUps.includes(pid)
+                      );
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        title={`${pm.name}: ${pm.description}`}
+                        onClick={() => {
+                          if (canSiphonThis) {
+                            sfx.snapPlay();
+                            onSubmitChoice({ targetId: opp.id, powerUpId: pid });
+                          }
+                        }}
+                        className={`relative flex h-7 w-7 items-center justify-center bg-[#101018] ${
+                          canSiphonThis
+                            ? 'animate-pulse ring-2 ring-[#FFD700]'
+                            : ''
+                        }`}
+                        style={{
+                          border: `2px solid ${RARITY_COLORS[pm.rarity]}`,
+                        }}
+                      >
+                        <PowerUpArtwork id={pid} size={20} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Revealed Hand via REVEAL */}
+              {opp.revealedHand && opp.revealedHand.length > 0 && (
+                <div className="border-t border-[#D946EF] pt-1">
+                  <div className="font-pixel text-[6px] text-[#D946EF]">
+                    REVEALED:
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap gap-0.5">
+                    {opp.revealedHand.map((rc) => (
+                      <span
+                        key={rc.id}
+                        className="border px-1 font-pixel text-[6px]"
+                        style={{
+                          borderColor: CARD_METADATA[rc.type].color,
+                          color: CARD_METADATA[rc.type].color,
+                        }}
+                      >
+                        {CARD_METADATA[rc.type].shortLabel}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </section>
+
+      {/* Center Arena: Draw Pile, Gold Booster Pile, Messy Discard, Orbit Ring & Reaction Bar */}
+      <section className="relative z-10 mx-auto my-2 flex w-full max-w-4xl flex-col items-center justify-center gap-3">
+        <div className="relative flex w-full flex-wrap items-center justify-center gap-6 py-2 sm:gap-10">
+          {/* Animated Neon Directional Orbit Ring */}
+          <motion.div
+            animate={{
+              rotate: gameState.turnDirection === 1 ? 360 : -360,
+            }}
+            transition={{
+              duration: 18,
+              repeat: Infinity,
+              ease: 'linear',
+            }}
+            className="pointer-events-none absolute left-1/2 top-1/2 hidden h-52 w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-[#D946EF]/35 sm:block"
+          />
+
+          {/* Left of Center: 3D-Stacked Draw Pile + Chaos Booster Pile */}
+          <div className="relative z-10 flex items-center gap-3">
+            {/* Draw Pile */}
+            <div className="flex flex-col items-center gap-1">
+              <div className="relative">
+                <div className="absolute -left-1.5 top-1.5 h-32 w-22 border-2 border-[#00F0FF]/30 bg-[#0A0A12]" />
+                <div className="pixel-card relative flex h-32 w-22 flex-col items-center justify-center border-[#00F0FF] bg-[#101016] p-2">
+                  <CardArtwork type="SHUFFLE" size={40} />
+                  <span className="mt-1.5 font-pixel text-[7px] text-[#00F0FF]">
+                    DRAW
+                  </span>
+                  <span className="mt-0.5 font-pixel text-xs text-white">
+                    {gameState.deckCount}
+                  </span>
+                </div>
+              </div>
+              {gameState.drawQueueCount > 0 && (
+                <span className="font-pixel text-[7px] text-[#39FF14]">
+                  QUEUE: {gameState.drawQueueCount}
+                </span>
+              )}
+            </div>
+
+            {/* Chaos Mode Power-Up Booster Pile + Exiled Pile */}
+            {isChaos && (
+              <div className="flex flex-col items-center gap-1.5">
+                <div className="holo-sheen pixel-card relative flex h-32 w-22 flex-col items-center justify-center border-[#FFD700] bg-[#1F1604] p-2">
+                  <CardArtwork type="POWER_UP" size={38} />
+                  <span className="mt-1 font-pixel text-[6px] text-[#FFD700]">
+                    BOOSTERS
+                  </span>
+                  <span className="mt-0.5 font-pixel text-[10px] text-white">
+                    {gameState.powerUpPileCount}/24
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowExiledModal(true)}
+                  className="border border-[#FF2A55] bg-[#1E080E] px-2 py-0.5 font-pixel text-[7px] text-[#FF8CA3] hover:brightness-125"
+                >
+                  EXILED: {gameState.exiledPowerUps.length}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Center: Messy Angled Discard Pile */}
+          <div className="relative z-10 flex flex-col items-center gap-1.5">
+            <div className="relative flex h-36 w-28 items-center justify-center">
+              {gameState.discardHistory.length === 0 ? (
+                <div className="flex h-32 w-22 flex-col items-center justify-center border-2 border-dashed border-[#2B2B3D] bg-[#0D0D14]/80 p-2 text-center">
+                  <span className="font-pixel text-[7px] text-slate-500">
+                    DISCARD
+                  </span>
+                </div>
+              ) : (
+                gameState.discardHistory.map((c, idx) => {
+                  const angle = deterministicAngle(c.id);
+                  const isTop = idx === gameState.discardHistory.length - 1;
+                  return (
+                    <motion.div
+                      key={c.id}
+                      initial={
+                        isTop ? { scale: 1.35, y: -24, opacity: 0 } : false
+                      }
+                      animate={{
+                        scale: 1,
+                        y: 0,
+                        opacity: 1,
+                        rotate: angle,
+                      }}
+                      transition={{
+                        type: 'spring',
+                        stiffness: 420,
+                        damping: 26,
+                      }}
+                      className="absolute"
+                    >
+                      <CardTile card={c} compact showTooltip={false} />
+                    </motion.div>
+                  );
+                })
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-pixel text-[7px] text-slate-400">
+                DISCARD: {gameState.discardCount}
+              </span>
+              <span className="font-pixel text-[7px] text-[#D946EF]">
+                {gameState.turnDirection === 1 ? 'CW >>' : '<< CCW'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Center Reaction Bar (Translucent Neon Bar directly below Discard Pile) */}
+        {gameState.phase === 'REACTION_PHASE' && topStack ? (
+          <motion.div
+            initial={{ scale: 0.92, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="pixel-panel w-full max-w-2xl border-[#00F0FF] bg-[#0C0D18]/95 p-3 text-center"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="font-pixel text-[9px] sm:text-[10px]"
+                style={{ color: CARD_METADATA[topStack.card.type].color }}
+              >
+                STACK ({gameState.actionStack.length}):{' '}
+                {CARD_METADATA[topStack.card.type].label}
+              </div>
+              <div className="font-retro text-lg text-slate-200">
+                {topStack.source === 'DRAW_BOMB'
+                  ? `${getPlayerName(topStack.targetId)} DREW A BOMB!`
+                  : topStack.isGlobal
+                  ? `GLOBAL BY ${getPlayerName(topStack.actorId)}`
+                  : topStack.targetId
+                  ? `${getPlayerName(topStack.actorId)} -> ${getPlayerName(
+                      topStack.targetId
+                    )}`
+                  : `CAST BY ${getPlayerName(topStack.actorId)}`}
+              </div>
+              <div className="font-pixel text-[9px] text-[#FFD700]">
+                {reactionSec}S
+              </div>
+            </div>
+
+            <div className="my-2 h-3 w-full border-2 border-[#2B2B3D] bg-[#09090D]">
+              <div
+                className="h-full transition-all duration-75"
+                style={{
+                  width: `${reactionPct}%`,
+                  backgroundColor:
+                    topStack.card.type === 'BOMB' ? '#FF2A55' : '#00F0FF',
+                }}
+              />
+            </div>
+
+            {/* Crisp Reaction Action Buttons — ALWAYS enabled for Blocked players too! */}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {canIReact &&
+                quickDefuse &&
+                getCardPlayability(quickDefuse).playable && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.snapPlay();
+                      onReactCard(quickDefuse.id);
+                    }}
+                    className="pixel-btn bg-[#07262B] px-3 py-2 text-[9px] text-[#00F0FF]"
+                  >
+                    DEFUSE
+                  </button>
+                )}
+              {canIReact &&
+                quickMirror &&
+                getCardPlayability(quickMirror).playable && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.mirrorPing();
+                      onReactCard(quickMirror.id);
+                    }}
+                    className="pixel-btn bg-[#07262B] px-3 py-2 text-[9px] text-[#00F0FF]"
+                  >
+                    MIRROR
+                  </button>
+                )}
+              {canIReact &&
+                quickDisable &&
+                getCardPlayability(quickDisable).playable && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.snapPlay();
+                      onReactCard(quickDisable.id);
+                    }}
+                    className="pixel-btn bg-[#07262B] px-3 py-2 text-[9px] text-[#00F0FF]"
+                  >
+                    DISABLE
+                  </button>
+                )}
+              {canIReact &&
+                quickBomb &&
+                getCardPlayability(quickBomb).playable && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.bombExplosion();
+                      onReactCard(quickBomb.id);
+                    }}
+                    className="pixel-btn bg-[#2B0712] px-3 py-2 text-[9px] text-[#FF2A55]"
+                  >
+                    COUNTER BOMB
+                  </button>
+                )}
+              {isEligibleAcceptor && (
+                <button
+                  type="button"
+                  onClick={onAcceptReaction}
+                  className="pixel-btn bg-[#241808] px-4 py-2 text-[9px] text-[#FF9900]"
+                >
+                  ACCEPT
+                </button>
+              )}
+            </div>
+          </motion.div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <span className="border-2 border-[#2B2B3D] bg-[#0D0D16]/90 px-3 py-1 font-pixel text-[9px] text-white">
+              {isMyTurn
+                ? me?.blocked
+                  ? 'YOUR TURN (BLOCKED - SELF-CLEANSE WITH DISABLE OR END TURN)'
+                  : 'YOUR TURN - DEPLOY CARDS OR END TURN'
+                : `${getPlayerName(gameState.activePlayerId)}'S TURN`}
+            </span>
+          </div>
+        )}
+
+        {toast && (
+          <div className="border-2 border-[#FF2A55] bg-[#2A0B14] px-3 py-1 font-retro text-lg text-[#FF8CA3]">
+            [ALERT] {toast}
+          </div>
+        )}
+      </section>
+
+      {/* Bottom Player Area: 3-Slot Power-Up Tray (Left) + Fanned Hand (Center) + End Turn & Inspector (Right) */}
+      <section className="relative z-20 mx-auto flex w-full max-w-6xl flex-col gap-2">
+        {/* Selected Card Compact Retro Inspector Strip */}
+        {selectedCard && (
+          <div className="pixel-panel flex flex-wrap items-center justify-between gap-3 border-[#00F0FF] px-3 py-2">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <CardArtwork type={selectedCard.type} size={36} />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="font-pixel text-[10px]"
+                    style={{ color: CARD_METADATA[selectedCard.type].color }}
+                  >
+                    {CARD_METADATA[selectedCard.type].label}
+                  </span>
+                  <span className="font-pixel text-[7px] text-slate-400">
+                    {GROUP_LABELS[CARD_METADATA[selectedCard.type].group]}
+                  </span>
+                </div>
+                <div className="truncate font-retro text-lg text-slate-200">
+                  {CARD_METADATA[selectedCard.type].description}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!getCardPlayability(selectedCard).playable}
+                onClick={() => {
+                  const id = selectedCard.id;
+                  if (gameState.phase === 'REACTION_PHASE') {
+                    if (selectedCard.type === 'MIRROR') sfx.mirrorPing();
+                    else sfx.snapPlay();
+                    onReactCard(id);
+                  } else {
+                    sfx.snapPlay();
+                    onPlayCard(id);
+                  }
+                  setSelectedCardId(null);
+                }}
+                className="pixel-btn bg-[#101016] px-4 py-2 text-[9px]"
+                style={{ color: CARD_METADATA[selectedCard.type].color }}
+              >
+                {gameState.phase === 'REACTION_PHASE'
+                  ? 'PLAY REACTION'
+                  : 'PLAY CARD'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedCardId(null)}
+                className="pixel-btn bg-[#101016] px-2.5 py-2 text-[8px] text-slate-400"
+              >
+                X
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 items-end gap-2 lg:grid-cols-12">
+          {/* Bottom-Left: Local Player Seat + 3-Slot Reorderable Holographic Power-Up Tray */}
+          <div className="pixel-panel flex flex-col gap-2 p-2.5 lg:col-span-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <PixelAvatarSvg
+                  isBot={false}
+                  alive={Boolean(me?.alive)}
+                  seed={0}
+                />
+                <span className="font-pixel text-[9px] text-white">
+                  {me?.name ?? 'YOU'}
+                </span>
+              </div>
+              <div className="flex gap-1">
+                {me?.blocked && (
+                  <span className="bg-[#FF9900] px-1.5 py-0.5 font-pixel text-[6px] text-black">
+                    BLOCKED
+                  </span>
+                )}
+                {me?.skipDraw && (
+                  <span className="bg-[#00F0FF] px-1.5 py-0.5 font-pixel text-[6px] text-black">
+                    SKIP
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {isMyTurn &&
+              gameState.settings.turnTimerSec > 0 &&
+              gameState.turnDeadline && (
+                <div className="h-2 w-full border border-[#2B2B3D] bg-[#09090D]">
+                  <div
+                    className="h-full bg-[#39FF14] transition-all duration-100"
+                    style={{ width: `${turnPct}%` }}
+                  />
+                </div>
+              )}
+
+            {/* 3-Slot Reorderable Holographic Power-Up Tray */}
+            {isChaos && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between font-pixel text-[7px] text-[#FFD700]">
+                  <span>POWER-UPS ({me?.powerUps.length ?? 0}/3)</span>
+                  {gameState.bombRadarAlert && (
+                    <span className="animate-pulse text-[#FF2A55]">
+                      RADAR: BOMB ON TOP!
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[0, 1, 2].map((slot) => {
+                    const pid = me?.powerUps[slot];
+                    if (!pid) {
+                      return (
+                        <div
+                          key={slot}
+                          className="flex h-20 flex-col items-center justify-center border-2 border-dashed border-[#2B2B3D] bg-[#09090D]/80 text-center"
+                        >
+                          <span className="font-pixel text-[6px] text-slate-600">
+                            SLOT {slot + 1}
+                          </span>
+                        </div>
+                      );
+                    }
+                    const pm = POWER_UP_METADATA[pid];
+                    const rColor = RARITY_COLORS[pm.rarity];
+                    const isRadarAlert =
+                      pid === 'BOMB_RADAR' && gameState.bombRadarAlert;
+                    const isMimicNoLeft = pid === 'MIMIC' && slot === 0;
+                    const activeCallout = callouts.find(
+                      (c) =>
+                        c.playerId === gameState.myId && c.powerUpId === pid
+                    );
+                    return (
+                      <motion.div
+                        key={pid}
+                        animate={
+                          activeCallout
+                            ? {
+                                rotate: [-14, 14, -8, 8, 0],
+                                scale: [1, 1.28, 1],
+                              }
+                            : { rotate: 0, scale: 1 }
+                        }
+                        transition={{ duration: 0.45 }}
+                        title={
+                          isMimicNoLeft
+                            ? 'MIMIC: NO LEFT TARGET (MOVE RIGHT TO COPY)'
+                            : `${pm.name}: ${pm.description}`
+                        }
+                        className={`holo-sheen relative flex h-20 flex-col items-center justify-between bg-[#101018] p-1 text-center ${
+                          isRadarAlert ? 'animate-pulse ring-2 ring-[#FF2A55]' : ''
+                        }`}
+                        style={{
+                          border: `2px solid ${isRadarAlert ? '#FF2A55' : rColor}`,
+                        }}
+                      >
+                        {activeCallout && (
+                          <div className="pointer-events-none absolute -top-5 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap border border-[#FFD700] bg-[#09090D] px-1.5 py-0.5 font-pixel text-[7px] text-[#FFD700]">
+                            {activeCallout.label}
+                          </div>
+                        )}
+                        <PowerUpArtwork id={pid} size={28} />
+                        <span
+                          className="w-full truncate font-pixel text-[6px]"
+                          style={{ color: pm.color }}
+                        >
+                          {isMimicNoLeft ? 'NO LEFT' : pm.shortName}
+                        </span>
+                        {/* Reorder < / > controls for MIMIC positioning */}
+                        <div className="flex w-full justify-between">
+                          <button
+                            type="button"
+                            disabled={slot === 0}
+                            onClick={() => onReorderPowerUps(slot, slot - 1)}
+                            className="px-1 font-pixel text-[7px] text-slate-300 hover:text-[#FFD700] disabled:opacity-25"
+                          >
+                            &lt;
+                          </button>
+                          <button
+                            type="button"
+                            disabled={slot >= (me?.powerUps.length ?? 0) - 1}
+                            onClick={() => onReorderPowerUps(slot, slot + 1)}
+                            className="px-1 font-pixel text-[7px] text-slate-300 hover:text-[#FFD700] disabled:opacity-25"
+                          >
+                            &gt;
+                          </button>
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom-Center: Wide Arched Fanned Player Hand */}
+          <div className="flex min-h-[175px] items-end justify-center overflow-x-auto px-2 pb-1 pt-8 lg:col-span-7">
+            {gameState.myHand.length === 0 ? (
+              <div className="py-10 font-pixel text-[10px] text-slate-500">
+                NO CARDS IN HAND
+              </div>
+            ) : (
+              <div className="flex items-end justify-center">
+                {gameState.myHand.map((card, idx) => {
+                  const total = gameState.myHand.length;
+                  const mid = (total - 1) / 2;
+                  const archRot = (idx - mid) * Math.min(3.5, 22 / Math.max(1, total));
+                  const overlapPx = total > 7 ? -34 : total > 5 ? -20 : -6;
+                  const check = getCardPlayability(card);
+                  return (
+                    <div
+                      key={card.id}
+                      style={{
+                        marginLeft: idx === 0 ? 0 : overlapPx,
+                        zIndex: card.id === selectedCardId ? 30 : idx + 1,
+                      }}
+                    >
+                      <CardTile
+                        card={card}
+                        index={idx}
+                        selected={card.id === selectedCardId}
+                        playable={check.playable}
+                        disabledReason={check.reason}
+                        baseRotate={archRot}
+                        onSelect={() => setSelectedCardId(card.id)}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom-Right: END TURN Button */}
+          <div className="flex flex-col items-stretch justify-end gap-2 lg:col-span-2">
+            <button
+              type="button"
+              disabled={!isMyTurn}
+              onClick={() => {
+                sfx.dealWhoosh();
+                onEndTurn();
+              }}
+              className="pixel-btn bg-[#0B2412] py-4 text-[10px] leading-snug text-[#39FF14]"
+            >
+              {me?.skipDraw ? 'END TURN (SKIP DRAW)' : 'END TURN'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Collapsible Combat Log Drawer */}
+      <AnimatePresence>
+        {showLog && (
+          <motion.aside
+            initial={{ x: 320, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: 320, opacity: 0 }}
+            className="pixel-panel fixed bottom-4 right-4 top-16 z-40 flex w-80 flex-col p-3"
+          >
+            <div className="flex items-center justify-between border-b-2 border-[#232333] pb-2">
+              <span className="font-pixel text-[9px] text-[#00F0FF]">
+                COMBAT LOG
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowLog(false)}
+                className="pixel-btn bg-[#101016] px-2 py-0.5 text-[8px] text-[#FF2A55]"
+              >
+                X
+              </button>
+            </div>
+            <div className="mt-2 flex-1 space-y-1.5 overflow-y-auto pr-1 font-retro text-lg leading-tight">
+              {gameState.logs.map((entry) => (
+                <div
+                  key={entry.id}
+                  className={
+                    entry.tone === 'danger'
+                      ? 'text-[#FF2A55]'
+                      : entry.tone === 'defense'
+                      ? 'text-[#00F0FF]'
+                      : entry.tone === 'action'
+                      ? 'text-[#FF9900]'
+                      : entry.tone === 'booster'
+                      ? 'text-[#FFD700]'
+                      : entry.tone === 'system'
+                      ? 'text-[#39FF14]'
+                      : 'text-slate-300'
+                  }
+                >
+                  &gt; {entry.text}
+                </div>
+              ))}
+              <div ref={logEndRef} />
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
+
+      {/* Exiled Power-Ups Modal */}
+      {showExiledModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="pixel-panel w-full max-w-xl border-[#FF2A55] p-5">
+            <div className="flex items-center justify-between border-b-2 border-[#2B2B3D] pb-3">
+              <h3 className="font-pixel text-xs text-[#FF2A55]">
+                EXILED POWER-UPS ({gameState.exiledPowerUps.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowExiledModal(false)}
+                className="pixel-btn bg-[#101016] px-2.5 py-1 text-[9px] text-white"
+              >
+                X
+              </button>
+            </div>
+            <p className="mt-2 font-retro text-lg text-slate-300">
+              THESE UNIQUE POWER-UPS ARE PERMANENTLY GONE FOR THE REST OF THIS MATCH.
+            </p>
+            {gameState.exiledPowerUps.length === 0 ? (
+              <div className="py-8 text-center font-pixel text-[9px] text-slate-500">
+                NONE EXILED YET
+              </div>
+            ) : (
+              <div className="mt-3 grid max-h-72 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
+                {gameState.exiledPowerUps.map((pid, i) => (
+                  <div
+                    key={`${pid}-${i}`}
+                    className="flex items-center gap-2 border border-[#3A1E26] bg-[#140A0D] p-2 opacity-75"
+                  >
+                    <PowerUpArtwork id={pid} size={24} />
+                    <span className="truncate font-pixel text-[7px] text-[#FF8CA3]">
+                      {POWER_UP_METADATA[pid].name}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Booster Pack Opening Modal (POWER_UP_PICK) */}
+      {isChoiceForMe &&
+        gameState.pendingChoice?.type === 'POWER_UP_PICK' &&
+        gameState.pendingChoice.options && (
+          <BoosterPackModal
+            packType={gameState.pendingChoice.packType}
+            options={gameState.pendingChoice.options}
+            currentPowerUps={me?.powerUps ?? []}
+            needsReplace={gameState.pendingChoice.needsReplace}
+            onEquip={(powerUpId, replacePowerUpId) =>
+              onSubmitChoice({ powerUpId, replacePowerUpId })
+            }
+            onSkip={() => onSubmitChoice({ skipPack: true })}
+          />
+        )}
+
+      {/* Other PENDING_CHOICE Modals */}
+      {isChoiceForMe &&
+        gameState.pendingChoice &&
+        gameState.pendingChoice.type !== 'POWER_UP_PICK' && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+            <div className="pixel-panel w-full max-w-2xl p-5">
+              {(gameState.pendingChoice.type === 'DONATION_PICK_TARGET' ||
+                gameState.pendingChoice.type === 'REVEAL_PICK_TARGET') && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#FF9900]">
+                    {gameState.pendingChoice.type === 'DONATION_PICK_TARGET'
+                      ? 'SELECT OPPONENT FOR DONATION'
+                      : 'SELECT OPPONENT TO REVEAL'}
+                  </h3>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {gameState.pendingChoice.validTargetIds.map((tid) => (
+                      <button
+                        key={tid}
+                        type="button"
+                        onClick={() => onSubmitChoice({ targetId: tid })}
+                        className="pixel-btn bg-[#101016] p-3 text-[10px] text-[#00F0FF]"
+                      >
+                        {getPlayerName(tid)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'POWER_SIPHON_PICK' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#FFD700]">
+                    POWER SIPHON - SELECT AN OPPONENT&apos;S POWER-UP TO STEAL
+                  </h3>
+                  <div className="space-y-3">
+                    {gameState.pendingChoice.targets.map((t) => (
+                      <div
+                        key={t.playerId}
+                        className="border-2 border-[#2B2B3D] bg-[#0D0D14] p-3"
+                      >
+                        <div className="font-pixel text-[9px] text-white">
+                          {getPlayerName(t.playerId)}
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {t.powerUps.map((pid) => {
+                            const pm = POWER_UP_METADATA[pid];
+                            return (
+                              <button
+                                key={pid}
+                                type="button"
+                                onClick={() => {
+                                  sfx.snapPlay();
+                                  onSubmitChoice({
+                                    targetId: t.playerId,
+                                    powerUpId: pid,
+                                  });
+                                }}
+                                className="flex items-center gap-2 border-2 bg-[#101018] px-3 py-2 text-left hover:brightness-125"
+                                style={{
+                                  borderColor: RARITY_COLORS[pm.rarity],
+                                }}
+                              >
+                                <PowerUpArtwork id={pid} size={28} />
+                                <div>
+                                  <div className="font-pixel text-[8px] text-[#FFD700]">
+                                    {pm.name}
+                                  </div>
+                                  <div className="font-retro text-sm text-slate-300">
+                                    {pm.rarity}
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'POWER_SIPHON_REPLACE' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#FF2A55]">
+                    TRAY FULL (3/3) - PERMANENTLY EXILE 1 POWER-UP TO EQUIP{' '}
+                    {POWER_UP_METADATA[gameState.pendingChoice.stolenPowerUpId].name}
+                  </h3>
+                  <div className="flex flex-wrap gap-2.5">
+                    {(me?.powerUps ?? []).map((cid) => (
+                      <button
+                        key={cid}
+                        type="button"
+                        onClick={() => {
+                          sfx.exileShatter();
+                          onSubmitChoice({ replacePowerUpId: cid });
+                        }}
+                        className="flex items-center gap-2 border-2 border-[#FF2A55] bg-[#260911] px-3 py-2 text-left hover:brightness-125"
+                      >
+                        <PowerUpArtwork id={cid} size={28} />
+                        <span className="font-pixel text-[8px] text-white">
+                          EXILE {POWER_UP_METADATA[cid].name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'GRAB_CARD' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#FF9900]">
+                    GRAB {gameState.pendingChoice.remainingPicks} HIDDEN CARD(S)
+                    FROM {getPlayerName(gameState.pendingChoice.targetId)}
+                  </h3>
+                  <div className="flex flex-wrap justify-center gap-3">
+                    {Array.from({
+                      length: gameState.pendingChoice.targetHandCount,
+                    }).map((_, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          sfx.snapPlay();
+                          onSubmitChoice({ cardIndex: idx });
+                        }}
+                        className="pixel-card flex h-28 w-20 flex-col items-center justify-center border-[#FF9900] bg-[#101016]"
+                      >
+                        <span className="font-pixel text-lg text-[#FF9900]">
+                          ?
+                        </span>
+                        <span className="mt-2 font-pixel text-[8px] text-slate-400">
+                          #{idx + 1}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'DONATION_GIVE_CARD' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#FF9900]">
+                    DONATE {gameState.pendingChoice.remainingPicks} CARD(S) TO{' '}
+                    {getPlayerName(gameState.pendingChoice.receiverId)}
+                  </h3>
+                  <div className="flex flex-wrap justify-center gap-2.5">
+                    {gameState.myHand.map((c) => (
+                      <CardTile
+                        key={c.id}
+                        card={c}
+                        compact
+                        onSelect={() => {
+                          sfx.snapPlay();
+                          onSubmitChoice({ cardId: c.id });
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(gameState.pendingChoice.type === 'SEARCH_PICK' ||
+                gameState.pendingChoice.type === 'JUNKYARD_PICK') && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#D946EF]">
+                    {gameState.pendingChoice.type === 'SEARCH_PICK'
+                      ? 'SEARCH TOP OF DECK - PICK 1 CARD (EXACT ORDER PRESERVED)'
+                      : 'JUNKYARD - SALVAGE 1 OF THE OLDEST DISCARDS'}
+                  </h3>
+                  <div className="flex flex-wrap justify-center gap-3">
+                    {(gameState.pendingChoice.cards ?? []).map((c) => (
+                      <CardTile
+                        key={c.id}
+                        card={c}
+                        onSelect={() => {
+                          sfx.snapPlay();
+                          onSubmitChoice({ cardId: c.id });
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+      {/* GAME OVER Overlay */}
+      {gameState.phase === 'GAME_OVER' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+          <div className="pixel-panel w-full max-w-md space-y-5 p-6 text-center">
+            <div className="flex justify-center">
+              <CardArtwork type="BOMB" size={64} />
+            </div>
+            <h2 className="font-pixel text-lg text-[#39FF14]">MATCH OVER</h2>
+            <div className="font-pixel text-xs text-white">
+              WINNER: {getPlayerName(gameState.winnerId)}
+            </div>
+            {me?.isHost ? (
+              <button
+                type="button"
+                onClick={onRestart}
+                className="pixel-btn w-full bg-[#0C2610] py-3 text-xs text-[#39FF14]"
+              >
+                RETURN TO LOBBY
+              </button>
+            ) : (
+              <div className="font-retro text-lg text-slate-400">
+                WAITING FOR HOST TO RETURN TO LOBBY...
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </motion.div>
+  );
+};

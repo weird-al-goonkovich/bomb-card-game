@@ -15,17 +15,21 @@ import {
 import {
   acceptReaction,
   addPlayer,
+  applyAutoScaleDeck,
   createRoomState,
   endTurn,
   getPlayer,
+  handleTurnTimeout,
   playCard,
   reactCard,
   removePlayerInLobby,
+  reorderPowerUps,
   resolveActionStack,
   serializeForPlayer,
   startGame,
   submitChoice,
   updateDeckConfig,
+  updateRoomSettings,
   type ServerGameState,
 } from './engine.js';
 import { runBotStep } from './bot.js';
@@ -45,6 +49,7 @@ app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     game: 'BOMB!',
+    version: '2.0.0',
     rooms: rooms.size,
     timestamp: Date.now(),
   });
@@ -65,7 +70,7 @@ if (fs.existsSync(path.join(clientDistDir, 'index.html'))) {
 } else {
   app.get('/', (_req, res) => {
     res.status(200).json({
-      name: 'BOMB! Multiplayer Game Server',
+      name: 'BOMB! v2.0 Multiplayer Game Server',
       status: 'online',
       health: '/health',
     });
@@ -76,8 +81,7 @@ const server = http.createServer(app);
 
 const io = new Server<ClientToServerEvents, ServerToClientEvents>(server, {
   cors: {
-    origin: (origin, callback) => {
-      // Allow web, Electron (file://), Capacitor (capacitor://localhost, https://localhost, http://localhost), and any origin
+    origin: (_origin, callback) => {
       callback(null, true);
     },
     methods: ['GET', 'POST'],
@@ -90,6 +94,7 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(server, {
 interface RoomRecord {
   state: ServerGameState;
   reactionTimer: NodeJS.Timeout | null;
+  turnTimer: NodeJS.Timeout | null;
   botTimer: NodeJS.Timeout | null;
   lastActivity: number;
 }
@@ -107,6 +112,8 @@ const BOT_NAMES = [
   'CPU-NOVA',
   'CPU-ZERO',
   'CPU-CORE',
+  'CPU-APEX',
+  'CPU-ECHO',
 ];
 
 function generateRoomCode(): string {
@@ -131,11 +138,20 @@ function createRoomRecord(roomCode: string): RoomRecord {
       onDeckReshuffled: (count, message) => {
         io.to(roomCode).emit('deck:reshuffled', { count, message });
       },
+      onPowerUpTriggered: (playerId, powerUpId, label, exiled) => {
+        io.to(roomCode).emit('powerup:triggered', {
+          playerId,
+          powerUpId,
+          label,
+          exiled,
+        });
+      },
       onBanner: (message, tone) => {
         io.to(roomCode).emit('banner:notify', { message, tone });
       },
     }),
     reactionTimer: null,
+    turnTimer: null,
     botTimer: null,
     lastActivity: Date.now(),
   };
@@ -147,7 +163,6 @@ function syncRoom(record: RoomRecord): void {
   record.lastActivity = Date.now();
   const { state } = record;
 
-  // Broadcast individualized sanitized state to each connected human player
   for (const player of state.players) {
     if (player.socketId) {
       io.to(player.socketId).emit(
@@ -157,7 +172,7 @@ function syncRoom(record: RoomRecord): void {
     }
   }
 
-  // Manage reaction deadline timer
+  // Reaction timer
   if (record.reactionTimer) {
     clearTimeout(record.reactionTimer);
     record.reactionTimer = null;
@@ -173,7 +188,26 @@ function syncRoom(record: RoomRecord): void {
     }, delay);
   }
 
-  // Schedule bot actions if needed
+  // Turn timer (AFK auto-advance)
+  if (record.turnTimer) {
+    clearTimeout(record.turnTimer);
+    record.turnTimer = null;
+  }
+  if (
+    state.settings.turnTimerSec > 0 &&
+    state.turnDeadline &&
+    (state.phase === 'ACTION_PHASE' || state.phase === 'PENDING_CHOICE')
+  ) {
+    const delay = Math.max(100, state.turnDeadline - Date.now());
+    record.turnTimer = setTimeout(() => {
+      record.turnTimer = null;
+      if (handleTurnTimeout(record.state)) {
+        syncRoom(record);
+      }
+    }, delay);
+  }
+
+  // Bot timer
   if (record.botTimer) {
     clearTimeout(record.botTimer);
     record.botTimer = null;
@@ -199,7 +233,7 @@ function syncRoom(record: RoomRecord): void {
         ));
 
     if (needsBot) {
-      const botDelay = state.phase === 'REACTION_PHASE' ? 900 : 1000;
+      const botDelay = state.phase === 'REACTION_PHASE' ? 850 : 950;
       record.botTimer = setTimeout(() => {
         record.botTimer = null;
         if (runBotStep(record.state)) {
@@ -216,18 +250,21 @@ function cleanupRoomIfEmpty(roomCode: string): void {
   const hasHuman = record.state.players.some((p) => !p.isBot && p.connected);
   if (!hasHuman && record.state.phase === 'LOBBY') {
     if (record.reactionTimer) clearTimeout(record.reactionTimer);
+    if (record.turnTimer) clearTimeout(record.turnTimer);
     if (record.botTimer) clearTimeout(record.botTimer);
     rooms.delete(roomCode);
   }
 }
 
-// Periodically prune stale empty rooms (> 1 hour inactive)
 setInterval(() => {
   const now = Date.now();
   for (const [code, record] of rooms.entries()) {
-    const anyConnected = record.state.players.some((p) => p.connected && !p.isBot);
+    const anyConnected = record.state.players.some(
+      (p) => p.connected && !p.isBot
+    );
     if (!anyConnected && now - record.lastActivity > 60 * 60 * 1000) {
       if (record.reactionTimer) clearTimeout(record.reactionTimer);
+      if (record.turnTimer) clearTimeout(record.turnTimer);
       if (record.botTimer) clearTimeout(record.botTimer);
       rooms.delete(code);
     }
@@ -276,14 +313,18 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // If token matches an existing player in this room, reconnect them seamlessly
     if (playerToken) {
-      const existing = record.state.players.find((p) => p.token === playerToken);
+      const existing = record.state.players.find(
+        (p) => p.token === playerToken
+      );
       if (existing) {
         existing.socketId = socket.id;
         existing.connected = true;
         socket.join(code);
-        socketMembership.set(socket.id, { roomCode: code, playerId: existing.id });
+        socketMembership.set(socket.id, {
+          roomCode: code,
+          playerId: existing.id,
+        });
         syncRoom(record);
         ack({
           ok: true,
@@ -380,7 +421,10 @@ io.on('connection', (socket) => {
       token: generateToken(),
       isBot: true,
     });
-    if (!res.ok) return ack?.({ ok: false, error: res.error });
+    if (!res.ok) {
+      socket.emit('error:toast', { message: res.error || 'CANNOT ADD BOT' });
+      return ack?.({ ok: false, error: res.error });
+    }
     syncRoom(record);
     ack?.({ ok: true });
   });
@@ -398,6 +442,23 @@ io.on('connection', (socket) => {
       return ack?.({ ok: false, error: 'BOT NOT FOUND' });
     }
     removePlayerInLobby(record.state, botId);
+    syncRoom(record);
+    ack?.({ ok: true });
+  });
+
+  socket.on('room:updateSettings', ({ settings }, ack) => {
+    const mem = getMembership(socket);
+    if (!mem) return ack?.({ ok: false, error: 'NOT IN A ROOM' });
+    const { record, playerId } = mem;
+    const requester = getPlayer(record.state, playerId);
+    if (!requester?.isHost) {
+      return ack?.({ ok: false, error: 'ONLY HOST CAN UPDATE SETTINGS' });
+    }
+    const res = updateRoomSettings(record.state, settings);
+    if (!res.ok) {
+      socket.emit('error:toast', { message: res.error || 'INVALID SETTINGS' });
+      return ack?.(res);
+    }
     syncRoom(record);
     ack?.({ ok: true });
   });
@@ -424,9 +485,26 @@ io.on('connection', (socket) => {
     if (!requester?.isHost) {
       return ack?.({ ok: false, error: 'ONLY HOST CAN APPLY PRESETS' });
     }
+    const mode = record.state.settings.gameMode;
     const cfg =
-      preset === 'CHAOS' ? createChaosDeckConfig() : createDefaultDeckConfig();
+      preset === 'CHAOS'
+        ? createChaosDeckConfig(mode)
+        : createDefaultDeckConfig(mode);
     const res = updateDeckConfig(record.state, cfg);
+    if (!res.ok) return ack?.(res);
+    syncRoom(record);
+    ack?.({ ok: true });
+  });
+
+  socket.on('room:autoScaleDeck', (ack) => {
+    const mem = getMembership(socket);
+    if (!mem) return ack?.({ ok: false, error: 'NOT IN A ROOM' });
+    const { record, playerId } = mem;
+    const requester = getPlayer(record.state, playerId);
+    if (!requester?.isHost) {
+      return ack?.({ ok: false, error: 'ONLY HOST CAN AUTO-SCALE DECK' });
+    }
+    const res = applyAutoScaleDeck(record.state);
     if (!res.ok) return ack?.(res);
     syncRoom(record);
     ack?.({ ok: true });
@@ -462,9 +540,13 @@ io.on('connection', (socket) => {
     record.state.actionStack = [];
     record.state.pendingChoice = null;
     record.state.drawQueue = [];
+    record.state.packQueue = [];
+    record.state.turnDeadline = null;
+    record.state.reactionDeadline = null;
     for (const p of record.state.players) {
       p.alive = true;
       p.hand = [];
+      p.powerUps = [];
       p.blocked = false;
       p.skipDraw = false;
     }
@@ -472,11 +554,17 @@ io.on('connection', (socket) => {
     ack?.({ ok: true });
   });
 
-  socket.on('game:playCard', ({ cardId, targetId }, ack) => {
+  socket.on('game:playCard', ({ cardId, targetId, siphonPowerUpId }, ack) => {
     const mem = getMembership(socket);
     if (!mem) return ack?.({ ok: false, error: 'NOT IN A ROOM' });
     const { record, playerId } = mem;
-    const res = playCard(record.state, playerId, cardId, targetId);
+    const res = playCard(
+      record.state,
+      playerId,
+      cardId,
+      targetId,
+      siphonPowerUpId
+    );
     if (!res.ok) {
       socket.emit('error:toast', { message: res.error || 'INVALID PLAY' });
       return ack?.(res);
@@ -521,6 +609,19 @@ io.on('connection', (socket) => {
     ack?.({ ok: true });
   });
 
+  socket.on('game:reorderPowerUps', ({ fromIndex, toIndex }, ack) => {
+    const mem = getMembership(socket);
+    if (!mem) return ack?.({ ok: false, error: 'NOT IN A ROOM' });
+    const { record, playerId } = mem;
+    const res = reorderPowerUps(record.state, playerId, fromIndex, toIndex);
+    if (!res.ok) {
+      socket.emit('error:toast', { message: res.error || 'CANNOT REORDER' });
+      return ack?.(res);
+    }
+    syncRoom(record);
+    ack?.({ ok: true });
+  });
+
   socket.on('game:endTurn', (ack) => {
     const mem = getMembership(socket);
     if (!mem) return ack?.({ ok: false, error: 'NOT IN A ROOM' });
@@ -550,5 +651,5 @@ io.on('connection', (socket) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`BOMB! Game Server listening on port ${PORT}`);
+  console.log(`BOMB! v2.0 Game Server listening on port ${PORT}`);
 });

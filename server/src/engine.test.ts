@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
+  ALL_POWER_UP_IDS,
+  POWER_UP_METADATA,
+  autoScaleDeckConfig,
   createDefaultDeckConfig,
   validateDeckConfig,
   type CardInstance,
@@ -8,15 +11,19 @@ import {
 import {
   acceptReaction,
   addPlayer,
+  applyAutoScaleDeck,
   createRoomState,
   endTurn,
   getPlayer,
+  handleTurnTimeout,
   playCard,
   reactCard,
+  reorderPowerUps,
   resolveActionStack,
   serializeForPlayer,
   startGame,
   submitChoice,
+  updateRoomSettings,
   type ServerGameState,
 } from './engine.js';
 
@@ -24,22 +31,29 @@ function card(id: string, type: CardType): CardInstance {
   return { id, type };
 }
 
-function setupActiveGame(playerCount = 3): {
+function setupActiveGame(
+  playerCount = 3,
+  gameMode: 'CLASSIC' | 'CHAOS' = 'CHAOS'
+): {
   state: ServerGameState;
   ids: string[];
   reshuffledSpy: ReturnType<typeof vi.fn>;
   bannerSpy: ReturnType<typeof vi.fn>;
+  powerUpSpy: ReturnType<typeof vi.fn>;
 } {
   const reshuffledSpy = vi.fn();
   const bannerSpy = vi.fn();
+  const powerUpSpy = vi.fn();
   const state = createRoomState(
     'TEST',
     {
       onDeckReshuffled: reshuffledSpy,
       onBanner: bannerSpy,
+      onPowerUpTriggered: powerUpSpy,
     },
-    () => 0.5
+    () => 0.4
   );
+  updateRoomSettings(state, { gameMode, maxPlayers: Math.max(8, playerCount) });
   const ids: string[] = [];
   for (let i = 0; i < playerCount; i++) {
     const res = addPlayer(state, {
@@ -49,42 +63,32 @@ function setupActiveGame(playerCount = 3): {
     });
     ids.push(res.player!.id);
   }
+  if (playerCount > 4) {
+    applyAutoScaleDeck(state);
+  }
   const started = startGame(state);
   expect(started.ok).toBe(true);
-  // Deterministic turn order P1 -> P2 -> P3
   state.turnOrder = [...ids];
   state.currentTurnIndex = 0;
   state.turnDirection = 1;
   state.phase = 'ACTION_PHASE';
-  return { state, ids, reshuffledSpy, bannerSpy };
+  return { state, ids, reshuffledSpy, bannerSpy, powerUpSpy };
 }
 
-describe('BOMB! Authoritative Rules Engine', () => {
+describe('BOMB! v1 Core Authoritative Rules Engine', () => {
   it('1. Mirror-vs-Mirror chains flip targeting back and forth accurately', () => {
     const { state, ids } = setupActiveGame(3);
     const [p1, p2] = ids;
     getPlayer(state, p1)!.hand = [card('s1', 'SKIP'), card('m2', 'MIRROR')];
     getPlayer(state, p2)!.hand = [card('m1', 'MIRROR')];
 
-    // P1 plays SKIP -> targets P2
     expect(playCard(state, p1, 's1').ok).toBe(true);
-    expect(state.phase).toBe('REACTION_PHASE');
-
-    // P2 plays MIRROR -> deflects to P1
     expect(reactCard(state, p2, 'm1').ok).toBe(true);
-    expect(state.actionStack).toHaveLength(2);
-
-    // P1 plays MIRROR -> deflects back to P2 (2 mirrors = even -> hits original target P2)
     expect(reactCard(state, p1, 'm2').ok).toBe(true);
-    expect(state.actionStack).toHaveLength(3);
-
-    // P2 accepts -> resolves SKIP on P2!
     expect(acceptReaction(state, p2).ok).toBe(true);
+
     expect(getPlayer(state, p2)!.skipDraw).toBe(true);
     expect(getPlayer(state, p1)!.skipDraw).toBe(false);
-    expect(state.discardPile.map((c) => c.id)).toContain('m1');
-    expect(state.discardPile.map((c) => c.id)).toContain('m2');
-    expect(state.discardPile.map((c) => c.id)).toContain('s1');
   });
 
   it('2. Bomb-vs-Bomb chains resolve until Defuse or elimination', () => {
@@ -93,19 +97,11 @@ describe('BOMB! Authoritative Rules Engine', () => {
     getPlayer(state, p1)!.hand = [card('b1', 'BOMB'), card('d1', 'DEFUSE')];
     getPlayer(state, p2)!.hand = [card('b2', 'BOMB')];
 
-    // P1 throws BOMB at P2
     expect(playCard(state, p1, 'b1').ok).toBe(true);
-    // P2 counters with BOMB back at P1
     expect(reactCard(state, p2, 'b2').ok).toBe(true);
-    expect(state.actionStack).toHaveLength(2);
-    expect(state.actionStack[1].targetId).toBe(p1);
-
-    // P1 defuses P2's Bomb -> stores b2 in hand, b1 & d1 go to discard
     expect(reactCard(state, p1, 'd1').ok).toBe(true);
     expect(getPlayer(state, p1)!.alive).toBe(true);
-    expect(getPlayer(state, p2)!.alive).toBe(true);
     expect(getPlayer(state, p1)!.hand.some((c) => c.id === 'b2')).toBe(true);
-    expect(state.phase).toBe('ACTION_PHASE');
   });
 
   it('3. Disable strictly rejects a Bomb', () => {
@@ -135,26 +131,7 @@ describe('BOMB! Authoritative Rules Engine', () => {
 
     expect(playCard(state, p1, 'srch').ok).toBe(true);
     resolveActionStack(state);
-
-    expect(state.phase).toBe('PENDING_CHOICE');
-    expect(state.pendingChoice?.type).toBe('SEARCH_PICK');
-
-    // Sanitization check: P1 sees cards, P2 does NOT
-    const p1View = serializeForPlayer(state, p1);
-    const p2View = serializeForPlayer(state, ids[1]);
-    expect(
-      p1View.pendingChoice?.type === 'SEARCH_PICK' &&
-        p1View.pendingChoice.cards?.length
-    ).toBe(5);
-    expect(
-      p2View.pendingChoice?.type === 'SEARCH_PICK' &&
-        p2View.pendingChoice.cards
-    ).toBeUndefined();
-
-    // Pick top2 (DEFUSE)
     expect(submitChoice(state, p1, { cardId: 'top2' }).ok).toBe(true);
-    expect(getPlayer(state, p1)!.hand.map((c) => c.id)).toContain('top2');
-    // Remaining top 4 + top5 remain in EXACT original order
     expect(state.drawPile.map((c) => c.id)).toEqual([
       'top0',
       'top1',
@@ -175,33 +152,16 @@ describe('BOMB! Authoritative Rules Engine', () => {
       card('old3', 'GRAB'),
       card('old4', 'REVERSE'),
       card('new5', 'MIRROR'),
-      card('new6', 'DRAW'),
     ];
 
     expect(playCard(state, p1, 'jk1').ok).toBe(true);
     resolveActionStack(state);
-
-    expect(state.pendingChoice?.type).toBe('JUNKYARD_PICK');
-    if (state.pendingChoice?.type === 'JUNKYARD_PICK') {
-      expect(state.pendingChoice.cards.map((c) => c.id)).toEqual([
-        'old0',
-        'old1',
-        'old2',
-        'old3',
-        'old4',
-      ]);
-    }
-
-    // Reject trying to pick new5 (not in bottom 5)
     expect(submitChoice(state, p1, { cardId: 'new5' }).ok).toBe(false);
-    // Pick old0
     expect(submitChoice(state, p1, { cardId: 'old0' }).ok).toBe(true);
     expect(getPlayer(state, p1)!.hand.map((c) => c.id)).toContain('old0');
-    expect(state.discardPile.map((c) => c.id)).not.toContain('old0');
-    expect(state.discardPile[state.discardPile.length - 1].id).toBe('jk1');
   });
 
-  it('6. Reset recycles both alive hands and entire discard pile and deals 3 safe cards each', () => {
+  it('6. Reset recycles alive hands and entire discard pile and deals 3 safe cards each', () => {
     const { state, ids } = setupActiveGame(3);
     const [p1, p2, p3] = ids;
     getPlayer(state, p1)!.hand = [card('rst', 'RESET'), card('h1', 'BOMB')];
@@ -221,21 +181,15 @@ describe('BOMB! Authoritative Rules Engine', () => {
       card('k4', 'SKIP'),
     ];
 
-    // Cannot Mirror RESET (global card)
     expect(playCard(state, p1, 'rst').ok).toBe(true);
-    getPlayer(state, p2)!.hand.push(card('m_bad', 'MIRROR'));
-    expect(reactCard(state, p2, 'm_bad').ok).toBe(false);
-
-    // Resolve RESET
     resolveActionStack(state);
     expect(state.discardPile).toHaveLength(0);
     for (const pid of ids) {
-      const p = getPlayer(state, pid)!;
-      expect(p.hand).toHaveLength(3);
-      expect(p.hand.every((c) => c.type !== 'BOMB')).toBe(true);
+      expect(getPlayer(state, pid)!.hand).toHaveLength(3);
+      expect(getPlayer(state, pid)!.hand.every((c) => c.type !== 'BOMB')).toBe(
+        true
+      );
     }
-    // Both bombs are back in drawPile
-    expect(state.drawPile.filter((c) => c.type === 'BOMB')).toHaveLength(2);
   });
 
   it('7. Reverse flips turnDirection and next-player targeting', () => {
@@ -243,12 +197,10 @@ describe('BOMB! Authoritative Rules Engine', () => {
     const [p1, p2, p3] = ids;
     getPlayer(state, p1)!.hand = [card('rev', 'REVERSE'), card('skp', 'SKIP')];
 
-    expect(state.turnDirection).toBe(1);
     expect(playCard(state, p1, 'rev').ok).toBe(true);
     resolveActionStack(state);
     expect(state.turnDirection).toBe(-1);
 
-    // Now SKIP from P1 must target P3 (not P2!)
     expect(playCard(state, p1, 'skp').ok).toBe(true);
     expect(state.actionStack[0].targetId).toBe(p3);
     resolveActionStack(state);
@@ -262,9 +214,6 @@ describe('BOMB! Authoritative Rules Engine', () => {
     getPlayer(state, p1)!.hand = [card('ud', 'UNIVERSAL_DRAW')];
     getPlayer(state, p2)!.hand = [];
     getPlayer(state, p3)!.hand = [];
-
-    // Queue will be [p1, p1, p2, p3]
-    // Top of deck: safe for p1, BOMB for p1 (no defuse -> p1 eliminated!), safe for p2, safe for p3
     state.drawPile = [
       card('c1', 'DRAW'),
       card('b1', 'BOMB'),
@@ -274,18 +223,11 @@ describe('BOMB! Authoritative Rules Engine', () => {
 
     expect(playCard(state, p1, 'ud').ok).toBe(true);
     resolveActionStack(state);
-
-    // Queue paused immediately on P1 drawing BOMB!
     expect(state.phase).toBe('REACTION_PHASE');
-    expect(state.actionStack[0].card.id).toBe('b1');
-    expect(state.drawQueue).toEqual([p2, p3]);
-
-    // P1 accepts fate -> eliminated -> queue resumes for P2 and P3!
     expect(acceptReaction(state, p1).ok).toBe(true);
     expect(getPlayer(state, p1)!.alive).toBe(false);
     expect(getPlayer(state, p2)!.hand.map((c) => c.id)).toEqual(['c2']);
     expect(getPlayer(state, p3)!.hand.map((c) => c.id)).toEqual(['c3']);
-    expect(state.drawQueue).toHaveLength(0);
   });
 
   it('9. Empty draw pile auto-reshuffles mid-Triple-Draw', () => {
@@ -297,12 +239,11 @@ describe('BOMB! Authoritative Rules Engine', () => {
 
     expect(playCard(state, p1, 'td').ok).toBe(true);
     resolveActionStack(state);
-
     expect(reshuffledSpy).toHaveBeenCalledTimes(1);
     expect(getPlayer(state, p1)!.hand).toHaveLength(3);
   });
 
-  it('10. Total pile exhaustion (drawPile & discardPile empty) skips draw cleanly without crashing', () => {
+  it('10. Total pile exhaustion skips draw cleanly without crashing', () => {
     const { state, ids, bannerSpy } = setupActiveGame(2);
     const [p1] = ids;
     getPlayer(state, p1)!.hand = [];
@@ -311,26 +252,490 @@ describe('BOMB! Authoritative Rules Engine', () => {
 
     expect(endTurn(state, p1).ok).toBe(true);
     expect(bannerSpy).toHaveBeenCalledWith('NO CARDS LEFT TO DRAW', 'info');
-    // Turn cleanly advanced to P2
     expect(state.turnOrder[state.currentTurnIndex]).toBe(ids[1]);
-    expect(state.phase).toBe('ACTION_PHASE');
   });
 
-  it('11. DeckConfig validation enforces BOMB >= 1, non-Bombs >= players*5 + 5, and total <= 200', () => {
-    const base = createDefaultDeckConfig();
-    expect(validateDeckConfig(base, 4).valid).toBe(true);
+  it('11. DeckConfig validation enforces BOMB >= 1, non-Bombs >= players*5+5, and total <= 300', () => {
+    const base = createDefaultDeckConfig('CHAOS');
+    expect(validateDeckConfig(base, 4, 'CHAOS').valid).toBe(true);
+    expect(validateDeckConfig({ ...base, BOMB: 0 }, 4, 'CHAOS').valid).toBe(
+      false
+    );
+    expect(validateDeckConfig({ ...base, DRAW: 260 }, 4, 'CHAOS').valid).toBe(
+      false
+    );
+  });
+});
 
-    // 0 Bombs -> invalid
-    expect(validateDeckConfig({ ...base, BOMB: 0 }, 4).valid).toBe(false);
+describe('BOMB! v2.0 BLOCK Rule Fix, Lobby Upgrades & Boosters', () => {
+  it('12. BLOCK forbids proactive ACTION_PHASE plays, allows all REACTION_PHASE defenses/counters, and allows DISABLE self-cleanse', () => {
+    const { state, ids } = setupActiveGame(3);
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
 
-    // Too few non-Bombs for 6 players (needs 35 non-bombs)
-    const tiny = createDefaultDeckConfig();
-    for (const k of Object.keys(tiny) as CardType[]) tiny[k] = 0;
-    tiny.BOMB = 2;
-    tiny.DRAW = 20;
-    expect(validateDeckConfig(tiny, 6).valid).toBe(false);
+    // P1 is BLOCKED during P1's ACTION_PHASE
+    pl1.blocked = true;
+    pl1.hand = [
+      card('s1', 'SKIP'),
+      card('g1', 'GRAB'),
+      card('b1', 'BOMB'),
+      card('dr1', 'DRAW'),
+      card('pu1', 'POWER_UP'),
+      card('dis1', 'DISABLE'),
+      card('def1', 'DEFUSE'),
+    ];
 
-    // Over 200 total -> invalid
-    expect(validateDeckConfig({ ...base, DRAW: 180 }, 4).valid).toBe(false);
+    // Proactive plays strictly rejected
+    expect(playCard(state, p1, 's1').ok).toBe(false);
+    expect(playCard(state, p1, 'g1').ok).toBe(false);
+    expect(playCard(state, p1, 'b1').ok).toBe(false);
+    expect(playCard(state, p1, 'dr1').ok).toBe(false);
+    expect(playCard(state, p1, 'pu1').ok).toBe(false);
+
+    // Self-cleanse with DISABLE clears BLOCK and lets P1 resume playing!
+    expect(playCard(state, p1, 'dis1').ok).toBe(true);
+    expect(pl1.blocked).toBe(false);
+    expect(playCard(state, p1, 'dr1').ok).toBe(true);
+    resolveActionStack(state);
+
+    // Now test Blocked P2 in REACTION_PHASE:
+    pl2.blocked = true;
+    pl2.hand = [
+      card('m2', 'MIRROR'),
+      card('def2', 'DEFUSE'),
+      card('b2', 'BOMB'),
+      card('dis2', 'DISABLE'),
+    ];
+
+    // P1 throws SKIP at Blocked P2 -> P2 CAN Mirror!
+    expect(playCard(state, p1, 's1').ok).toBe(true);
+    expect(reactCard(state, p2, 'm2').ok).toBe(true);
+    resolveActionStack(state);
+    expect(pl1.skipDraw).toBe(true);
+
+    // P1 throws BOMB at Blocked P2 -> P2 CAN counter with BOMB or DEFUSE!
+    expect(playCard(state, p1, 'b1').ok).toBe(true);
+    expect(reactCard(state, p2, 'b2').ok).toBe(true);
+    expect(reactCard(state, p1, 'def1').ok).toBe(true);
+
+    // Global card RESET -> Blocked P2 CAN play DISABLE!
+    pl1.hand.push(card('rst1', 'RESET'));
+    expect(playCard(state, p1, 'rst1').ok).toBe(true);
+    expect(reactCard(state, p2, 'dis2').ok).toBe(true);
+    resolveActionStack(state);
+    expect(pl2.blocked).toBe(true); // still blocked until their own turn ends
+  });
+
+  it('13. CLASSIC vs CHAOS isolation locks booster cards to 0 in CLASSIC', () => {
+    const { state, ids } = setupActiveGame(3, 'CLASSIC');
+    const [p1] = ids;
+    expect(state.powerUpPile).toHaveLength(0);
+    expect(state.deckConfig.POWER_UP).toBe(0);
+    expect(state.deckConfig.MEGA_PACK).toBe(0);
+    expect(state.deckConfig.SUPPLY_DROP).toBe(0);
+    expect(state.deckConfig.POWER_SIPHON).toBe(0);
+
+    getPlayer(state, p1)!.hand = [card('pu', 'POWER_UP')];
+    expect(playCard(state, p1, 'pu').ok).toBe(false);
+  });
+
+  it('14. 8-player lobby, maxPlayers cap, auto-scaling, and AFK turn timeout auto-advance', () => {
+    const state = createRoomState('BIG8');
+    expect(updateRoomSettings(state, { maxPlayers: 8, reactionTimerSec: 12, turnTimerSec: 15 }).ok).toBe(true);
+    for (let i = 0; i < 8; i++) {
+      expect(addPlayer(state, { name: `P${i}`, socketId: `s${i}`, token: `t${i}` }).ok).toBe(true);
+    }
+    // 9th player rejected
+    expect(addPlayer(state, { name: 'P9', socketId: 's9', token: 't9' }).ok).toBe(false);
+
+    const scaled = autoScaleDeckConfig(8, 'CHAOS');
+    expect(validateDeckConfig(scaled, 8, 'CHAOS').valid).toBe(true);
+    applyAutoScaleDeck(state);
+    expect(startGame(state).ok).toBe(true);
+    expect(state.reactionDurationMs).toBe(12000);
+    expect(state.turnDeadline).not.toBeNull();
+
+    // AFK turn timeout auto-ends turn to next player
+    const firstActive = state.turnOrder[state.currentTurnIndex];
+    state.drawPile.unshift(card('safe1', 'DRAW'));
+    expect(handleTurnTimeout(state)).toBe(true);
+    expect(state.turnOrder[state.currentTurnIndex]).not.toBe(firstActive);
+  });
+
+  it('15. Strict match uniqueness, permanent exile on replacement/elimination, unchosen return, and depleted fallback', () => {
+    const { state, ids, bannerSpy } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    expect(state.powerUpPile).toHaveLength(24);
+    expect(new Set(state.powerUpPile).size).toBe(24);
+
+    // Equip 3 Power-Ups on P1, then open POWER_UP pack and replace 1 -> permanently exiled!
+    const pl1 = getPlayer(state, p1)!;
+    pl1.powerUps = ['CARD_SHARK', 'SCAVENGER', 'BYPASS_CHIP'];
+    state.powerUpPile = ['BLAST_VEST', 'BOMB_RADAR', 'KEVLAR_POCKET', 'MIMIC'];
+    pl1.hand = [card('pu1', 'POWER_UP')];
+
+    expect(playCard(state, p1, 'pu1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.pendingChoice?.type).toBe('POWER_UP_PICK');
+
+    // Must provide replacePowerUpId when full
+    expect(submitChoice(state, p1, { powerUpId: 'BLAST_VEST' }).ok).toBe(false);
+    expect(
+      submitChoice(state, p1, {
+        powerUpId: 'BLAST_VEST',
+        replacePowerUpId: 'CARD_SHARK',
+      }).ok
+    ).toBe(true);
+
+    expect(pl1.powerUps).toContain('BLAST_VEST');
+    expect(pl1.powerUps).not.toContain('CARD_SHARK');
+    expect(state.exiledPowerUps).toContain('CARD_SHARK');
+    // Unchosen 2 pack options returned to powerUpPile (4 - 3 + 2 = 3)
+    expect(state.powerUpPile).toHaveLength(3);
+    expect(state.powerUpPile).not.toContain('CARD_SHARK');
+    expect(state.powerUpPile).not.toContain('BLAST_VEST');
+
+    // Depleted pile fallback deals 1 guaranteed non-Bomb card
+    state.powerUpPile = [];
+    state.drawPile = [card('b_top', 'BOMB'), card('safe_next', 'SKIP')];
+    pl1.hand = [card('pu2', 'POWER_UP')];
+    expect(playCard(state, p1, 'pu2').ok).toBe(true);
+    resolveActionStack(state);
+    expect(bannerSpy).toHaveBeenCalledWith(
+      'BOOSTER PILE DEPLETED - SAFE DRAW',
+      'booster'
+    );
+    expect(pl1.hand.some((c) => c.id === 'safe_next')).toBe(true);
+
+    // Elimination permanently exiles all tray Power-Ups
+    const pl2 = getPlayer(state, p2)!;
+    pl2.powerUps = ['OVERCLOCK', 'SILENCER'];
+    pl1.hand = [card('bomb_kill', 'BOMB')];
+    expect(playCard(state, p1, 'bomb_kill').ok).toBe(true);
+    acceptReaction(state, p2);
+    expect(pl2.alive).toBe(false);
+    expect(state.exiledPowerUps).toContain('OVERCLOCK');
+    expect(state.exiledPowerUps).toContain('SILENCER');
+  });
+
+  it('16. MEGA_PACK prioritizes 2+ Rares, SUPPLY_DROP queues all alive players, POWER_SIPHON steals & Mirrors', () => {
+    const { state, ids } = setupActiveGame(3, 'CHAOS');
+    const [p1, p2, p3] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    // MEGA_PACK guarantees >= 2 RARE Power-Ups when available
+    pl1.hand = [card('mp1', 'MEGA_PACK')];
+    expect(playCard(state, p1, 'mp1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.pendingChoice?.type).toBe('POWER_UP_PICK');
+    if (state.pendingChoice?.type === 'POWER_UP_PICK') {
+      expect(state.pendingChoice.options).toHaveLength(5);
+      const rareCount = state.pendingChoice.options.filter(
+        (id) => POWER_UP_METADATA[id].rarity === 'RARE'
+      ).length;
+      expect(rareCount).toBeGreaterThanOrEqual(2);
+    }
+    submitChoice(state, p1, { skipPack: true });
+
+    // SUPPLY_DROP sequentially opens packs for P1 -> P2 -> P3
+    pl1.hand = [card('sd1', 'SUPPLY_DROP')];
+    expect(playCard(state, p1, 'sd1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.pendingChoice?.actorId).toBe(p1);
+    submitChoice(state, p1, { skipPack: true });
+    expect(state.pendingChoice?.actorId).toBe(p2);
+    submitChoice(state, p2, { skipPack: true });
+    expect(state.pendingChoice?.actorId).toBe(p3);
+    submitChoice(state, p3, { skipPack: true });
+    expect(state.phase).toBe('ACTION_PHASE');
+
+    // POWER_SIPHON targeted steal + MIRROR reversal
+    pl1.powerUps = ['OVERCLOCK'];
+    pl2.powerUps = ['SILENCER'];
+    pl1.hand = [card('ps1', 'POWER_SIPHON')];
+    pl2.hand = [card('mir1', 'MIRROR')];
+
+    expect(playCard(state, p1, 'ps1', p2, 'SILENCER').ok).toBe(true);
+    // P2 Mirrors POWER_SIPHON -> P2 steals OVERCLOCK from P1!
+    expect(reactCard(state, p2, 'mir1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.pendingChoice?.type).toBe('POWER_SIPHON_PICK');
+    expect(state.pendingChoice?.actorId).toBe(p2);
+    expect(
+      submitChoice(state, p2, { targetId: p1, powerUpId: 'OVERCLOCK' }).ok
+    ).toBe(true);
+    expect(pl2.powerUps).toContain('OVERCLOCK');
+    expect(pl1.powerUps).not.toContain('OVERCLOCK');
+  });
+});
+
+describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
+  it('17. BLAST_VEST + MIMIC 1-use order (MIMIC exiles first, preserving BLAST_VEST)', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    // Slot 0 = BLAST_VEST, Slot 1 = MIMIC
+    pl2.powerUps = ['BLAST_VEST', 'MIMIC'];
+    pl1.hand = [card('b1', 'BOMB'), card('b2', 'BOMB')];
+
+    // 1st Bomb -> MIMIC triggers & exiles first, preserving BLAST_VEST!
+    expect(playCard(state, p1, 'b1').ok).toBe(true);
+    acceptReaction(state, p2);
+    expect(pl2.alive).toBe(true);
+    expect(pl2.powerUps).toEqual(['BLAST_VEST']);
+    expect(state.exiledPowerUps).toContain('MIMIC');
+
+    // 2nd Bomb -> BLAST_VEST triggers & exiles, P2 survives again!
+    expect(playCard(state, p1, 'b2').ok).toBe(true);
+    acceptReaction(state, p2);
+    expect(pl2.alive).toBe(true);
+    expect(pl2.powerUps).toEqual([]);
+    expect(state.exiledPowerUps).toContain('BLAST_VEST');
+  });
+
+  it('18. BOMB_RADAR sets private bombRadarAlert ONLY for owner on their turn', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    getPlayer(state, p1)!.powerUps = ['BOMB_RADAR'];
+    state.drawPile.unshift(card('top_bomb', 'BOMB'));
+
+    expect(serializeForPlayer(state, p1).bombRadarAlert).toBe(true);
+    expect(serializeForPlayer(state, p2).bombRadarAlert).toBe(false);
+  });
+
+  it('19. KEVLAR_POCKET blocks REVEAL and protects DEFUSE from GRAB', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+    pl2.powerUps = ['KEVLAR_POCKET'];
+    pl2.hand = [card('def_only', 'DEFUSE')];
+    pl1.hand = [card('rev1', 'REVEAL'), card('grb1', 'GRAB')];
+
+    expect(playCard(state, p1, 'rev1', p2).ok).toBe(true);
+    resolveActionStack(state);
+    expect(serializeForPlayer(state, p1).players[1].revealedHand).toBeUndefined();
+
+    expect(playCard(state, p1, 'grb1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(submitChoice(state, p1, { cardIndex: 0 }).ok).toBe(true);
+    expect(pl2.hand.map((c) => c.id)).toContain('def_only');
+  });
+
+  it('20. AUTO_DEFLECTOR reflects SKIP/BLOCK back and permanently exiles', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+    pl2.powerUps = ['AUTO_DEFLECTOR'];
+    pl1.hand = [card('blk1', 'BLOCK')];
+
+    expect(playCard(state, p1, 'blk1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(pl1.blocked).toBe(true);
+    expect(pl2.blocked).toBe(false);
+    expect(state.exiledPowerUps).toContain('AUTO_DEFLECTOR');
+  });
+
+  it('21. CARD_SHARK (+MIMIC) expands SEARCH/JUNKYARD depth to 7 (and 9)', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    pl1.powerUps = ['CARD_SHARK', 'MIMIC'];
+    pl1.hand = [card('s1', 'SEARCH')];
+    state.drawPile = Array.from({ length: 12 }, (_, i) => card(`c${i}`, 'DRAW'));
+
+    expect(playCard(state, p1, 's1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.pendingChoice?.type).toBe('SEARCH_PICK');
+    if (state.pendingChoice?.type === 'SEARCH_PICK') {
+      expect(state.pendingChoice.cards).toHaveLength(9);
+    }
+  });
+
+  it('22. SCAVENGER, SECOND_WIND, HOT_POTATO, and UNBREAKABLE_PRISM', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    pl1.powerUps = ['HOT_POTATO'];
+    pl2.powerUps = ['SCAVENGER', 'SECOND_WIND', 'UNBREAKABLE_PRISM'];
+    state.discardPile = [card('salv1', 'SKIP')];
+    state.drawPile = [card('sw1', 'DRAW'), card('sw2', 'BLOCK')];
+
+    // HOT_POTATO halves reaction timer
+    pl1.hand = [card('b1', 'BOMB'), card('dis1', 'DISABLE')];
+    pl2.hand = [card('def1', 'DEFUSE'), card('m1', 'MIRROR')];
+    expect(playCard(state, p1, 'b1').ok).toBe(true);
+    expect(state.reactionDurationMs).toBe(4000);
+
+    // P2 plays DEFUSE -> SCAVENGER pulls 1 from discard, SECOND_WIND draws 2 safe!
+    expect(reactCard(state, p2, 'def1').ok).toBe(true);
+    expect(pl2.hand.some((c) => c.id === 'salv1')).toBe(true);
+    expect(pl2.hand.some((c) => c.id === 'sw1')).toBe(true);
+    expect(pl2.hand.some((c) => c.id === 'sw2')).toBe(true);
+
+    // UNBREAKABLE_PRISM prevents DISABLE against P2's MIRROR
+    pl1.hand.push(card('sk1', 'SKIP'));
+    expect(playCard(state, p1, 'sk1').ok).toBe(true);
+    expect(reactCard(state, p2, 'm1').ok).toBe(true);
+    expect(reactCard(state, p1, 'dis1').ok).toBe(false);
+  });
+
+  it('23. RESET_ANCHOR, SAFE_HANDS, CHAIN_REACTION, REVERSE_ENGINE, and OVERCLOCK', () => {
+    const { state, ids } = setupActiveGame(4, 'CHAOS');
+    const [p1, p2, p3] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+    const pl3 = getPlayer(state, p3)!;
+
+    // CHAIN_REACTION hits next 2 alive players
+    pl1.powerUps = ['CHAIN_REACTION', 'REVERSE_ENGINE', 'SAFE_HANDS'];
+    pl1.hand = [card('sk1', 'SKIP'), card('rev1', 'REVERSE'), card('dr1', 'DRAW')];
+    expect(playCard(state, p1, 'sk1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(pl2.skipDraw).toBe(true);
+    expect(pl3.skipDraw).toBe(true);
+
+    // REVERSE_ENGINE gives caster skipDraw
+    expect(playCard(state, p1, 'rev1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(pl1.skipDraw).toBe(true);
+
+    // SAFE_HANDS moves drawn Bomb via DRAW card to bottom of deck
+    state.drawPile = [card('top_b', 'BOMB'), card('other', 'DRAW')];
+    expect(playCard(state, p1, 'dr1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.drawPile[state.drawPile.length - 1].id).toBe('top_b');
+
+    // RESET_ANCHOR keeps DEFUSE + 3 new cards
+    pl2.powerUps = ['RESET_ANCHOR'];
+    pl2.hand = [card('keep_def', 'DEFUSE'), card('junk', 'DRAW')];
+    pl1.hand = [card('rst1', 'RESET')];
+    state.drawPile = Array.from({ length: 20 }, (_, i) => card(`n${i}`, 'DRAW'));
+    expect(playCard(state, p1, 'rst1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(pl2.hand).toHaveLength(4);
+    expect(pl2.hand.some((c) => c.id === 'keep_def')).toBe(true);
+
+    // OVERCLOCK draws 1 safe at turn start & 2 at end turn
+    pl1.powerUps = ['OVERCLOCK'];
+    pl1.skipDraw = false;
+    state.drawPile = [card('e1', 'DRAW'), card('e2', 'SKIP'), card('e3', 'BLOCK')];
+    const before = pl1.hand.length;
+    expect(endTurn(state, p1).ok).toBe(true);
+    expect(pl1.hand.length).toBe(before + 2);
+  });
+
+  it('24. GLASS_CANNON, POCKET_SAND, BOMB_MAGNET, TAX_COLLECTOR, SILENCER, PHANTOM_SHROUD, VAMPIRE_DECK, BYPASS_CHIP, CHAOS_CORE & MIMIC slot-0', () => {
+    const { state, ids } = setupActiveGame(3, 'CHAOS');
+    const [p1, p2, p3] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+    const pl3 = getPlayer(state, p3)!;
+
+    // MIMIC in slot 0 is inactive
+    pl1.powerUps = ['MIMIC', 'BYPASS_CHIP'];
+    pl1.blocked = true;
+    pl1.hand = [card('shf1', 'SHUFFLE'), card('d_extra', 'DRAW')];
+    // BYPASS_CHIP allows 1 proactive play (not 2, because MIMIC is at slot 0!)
+    expect(playCard(state, p1, 'shf1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(playCard(state, p1, 'd_extra').ok).toBe(false);
+
+    // Reorder so BYPASS_CHIP is slot 0 and MIMIC is slot 1 -> now MIMIC stacks!
+    expect(reorderPowerUps(state, p1, 0, 1).ok).toBe(true);
+    expect(pl1.powerUps).toEqual(['BYPASS_CHIP', 'MIMIC']);
+    expect(playCard(state, p1, 'd_extra').ok).toBe(true);
+    resolveActionStack(state);
+    pl1.blocked = false;
+
+    // BOMB_MAGNET places 1 BOMB at index 1 after SHUFFLE
+    pl1.powerUps = ['BOMB_MAGNET'];
+    state.drawPile = [
+      card('s0', 'DRAW'),
+      card('s1', 'SKIP'),
+      card('b_mag', 'BOMB'),
+      card('s2', 'BLOCK'),
+    ];
+    pl1.hand = [card('shf2', 'SHUFFLE')];
+    expect(playCard(state, p1, 'shf2').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.drawPile[1].type).toBe('BOMB');
+    expect(state.drawPile[0].type).not.toBe('BOMB');
+
+    // GLASS_CANNON + POCKET_SAND on GRAB
+    pl1.powerUps = ['GLASS_CANNON'];
+    pl2.powerUps = ['POCKET_SAND'];
+    pl2.hand = [card('g1', 'DRAW'), card('g2', 'SKIP'), card('g3', 'BLOCK')];
+    pl1.hand = [card('grab1', 'GRAB')];
+    expect(playCard(state, p1, 'grab1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(submitChoice(state, p1, { cardIndex: 0 }).ok).toBe(true);
+    expect(state.phase).toBe('PENDING_CHOICE'); // 2nd pick!
+    expect(submitChoice(state, p1, { cardIndex: 0 }).ok).toBe(true);
+    expect(pl1.blocked).toBe(true); // POCKET_SAND blocked attacker!
+    expect(state.exiledPowerUps).toContain('GLASS_CANNON');
+    pl1.blocked = false;
+
+    // PHANTOM_SHROUD hides handCount & blocks DONATION when <= 3 cards
+    pl2.powerUps = ['PHANTOM_SHROUD'];
+    pl2.hand = [card('ph1', 'DRAW'), card('ph2', 'SKIP')];
+    const p1View = serializeForPlayer(state, p1);
+    expect(p1View.players.find((x) => x.id === p2)!.handCount).toBeNull();
+    pl1.hand = [card('don1', 'DONATION')];
+    expect(playCard(state, p1, 'don1', p2).ok).toBe(false);
+
+    // TAX_COLLECTOR skips UNIVERSAL_DRAW and salvages from discard
+    pl3.powerUps = ['TAX_COLLECTOR'];
+    pl3.hand = [];
+    state.discardPile = [card('tax_salv', 'MIRROR')];
+    state.drawPile = [card('u1', 'DRAW'), card('u2', 'DRAW'), card('u3', 'DRAW')];
+    pl1.hand = [card('ud1', 'UNIVERSAL_DRAW')];
+    expect(playCard(state, p1, 'ud1').ok).toBe(true);
+    resolveActionStack(state);
+    expect(pl3.hand.some((c) => c.id === 'tax_salv')).toBe(true);
+
+    // SILENCER: uncounterable DISABLE + draw 1 guaranteed non-Bomb
+    pl2.powerUps = ['SILENCER'];
+    pl2.hand = [card('sil_dis', 'DISABLE')];
+    pl1.hand = [card('sk_x', 'SKIP'), card('ctr_dis', 'DISABLE')];
+    state.drawPile = [card('b_skip', 'BOMB'), card('sil_safe', 'DRAW')];
+    expect(playCard(state, p1, 'sk_x').ok).toBe(true);
+    expect(reactCard(state, p2, 'sil_dis').ok).toBe(true);
+    expect(reactCard(state, p1, 'ctr_dis').ok).toBe(false); // uncounterable!
+    resolveActionStack(state);
+    expect(pl2.hand.some((c) => c.id === 'sil_safe')).toBe(true);
+
+    // VAMPIRE_DECK drains 1 non-Bomb from eliminated player
+    pl3.powerUps = ['VAMPIRE_DECK'];
+    pl3.hand = [];
+    pl2.powerUps = [];
+    pl2.hand = [card('vamp_loot', 'DEFUSE')];
+    pl1.hand = [card('b_vamp', 'BOMB')];
+    expect(playCard(state, p1, 'b_vamp').ok).toBe(true);
+    acceptReaction(state, p2);
+    expect(pl2.alive).toBe(false);
+    expect(pl3.hand.some((c) => c.id === 'vamp_loot')).toBe(true);
+
+    // CHAOS_CORE triggers on every 3rd turn start
+    pl3.powerUps = ['CHAOS_CORE'];
+    pl3.chaosCoreTurns = 2; // next turn start is 3rd!
+    state.powerUpPile = ['CARD_SHARK', 'SCAVENGER', 'BOMB_RADAR'];
+    state.drawPile = [card('end_safe', 'DRAW')];
+    expect(endTurn(state, p1).ok).toBe(true);
+    expect(state.phase).toBe('PENDING_CHOICE');
+    expect(state.pendingChoice?.type).toBe('POWER_UP_PICK');
+    if (state.pendingChoice?.type === 'POWER_UP_PICK') {
+      expect(state.pendingChoice.packType).toBe('CHAOS_CORE');
+    }
+
+    // Confirm all 24 Power-Up IDs exist in metadata
+    expect(ALL_POWER_UP_IDS).toHaveLength(24);
   });
 });

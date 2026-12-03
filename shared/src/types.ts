@@ -1,4 +1,6 @@
-export const ALL_CARD_TYPES = [
+import type { PowerUpId } from './powerups.js';
+
+export const CORE_CARD_TYPES = [
   'BOMB',
   'DEFUSE',
   'MIRROR',
@@ -20,7 +22,20 @@ export const ALL_CARD_TYPES = [
   'RESET',
 ] as const;
 
+export const BOOSTER_CARD_TYPES = [
+  'POWER_UP',
+  'MEGA_PACK',
+  'SUPPLY_DROP',
+  'POWER_SIPHON',
+] as const;
+
+export const ALL_CARD_TYPES = [
+  ...CORE_CARD_TYPES,
+  ...BOOSTER_CARD_TYPES,
+] as const;
+
 export type CardType = (typeof ALL_CARD_TYPES)[number];
+export type BoosterCardType = (typeof BOOSTER_CARD_TYPES)[number];
 
 export type CardGroup =
   | 'HAZARD'
@@ -28,7 +43,17 @@ export type CardGroup =
   | 'AGGRESSIVE'
   | 'DRAW_RISK'
   | 'CONTROL'
-  | 'CHAOS';
+  | 'CHAOS'
+  | 'BOOSTER';
+
+export type GameMode = 'CLASSIC' | 'CHAOS';
+
+export interface RoomSettings {
+  gameMode: GameMode;
+  maxPlayers: number; // 2..8, default 8
+  reactionTimerSec: number; // 3..30, default 8
+  turnTimerSec: number; // 0 (off) or 15..60, default 30
+}
 
 export interface CardMetadata {
   type: CardType;
@@ -43,6 +68,7 @@ export interface CardMetadata {
   canPlayInReactionPhase: boolean;
   isGlobal: boolean;
   isTargetedAggressive: boolean;
+  isBoosterOnly?: boolean;
 }
 
 export interface CardInstance {
@@ -68,6 +94,7 @@ export interface ActionStackEntry {
   source: 'PLAY' | 'DRAW_BOMB';
   isGlobal: boolean;
   cancelled?: boolean;
+  siphonPowerUpId?: PowerUpId;
 }
 
 export type SanitizedPendingChoice =
@@ -76,6 +103,7 @@ export type SanitizedPendingChoice =
       actorId: string;
       targetId: string;
       targetHandCount: number;
+      remainingPicks: number;
     }
   | {
       type: 'DONATION_PICK_TARGET';
@@ -87,6 +115,7 @@ export type SanitizedPendingChoice =
       actorId: string;
       donorId: string;
       receiverId: string;
+      remainingPicks: number;
     }
   | {
       type: 'REVEAL_PICK_TARGET';
@@ -104,6 +133,26 @@ export type SanitizedPendingChoice =
       actorId: string;
       cards?: CardInstance[];
       cardCount: number;
+    }
+  | {
+      type: 'POWER_UP_PICK';
+      actorId: string;
+      packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE';
+      options?: PowerUpId[];
+      optionCount: number;
+      needsReplace: boolean;
+    }
+  | {
+      type: 'POWER_SIPHON_PICK';
+      actorId: string;
+      targets: Array<{ playerId: string; powerUps: PowerUpId[] }>;
+      isMirroredResolution?: boolean;
+    }
+  | {
+      type: 'POWER_SIPHON_REPLACE';
+      actorId: string;
+      stolenPowerUpId: PowerUpId;
+      fromPlayerId: string;
     };
 
 export interface PlayerPublicView {
@@ -113,9 +162,11 @@ export interface PlayerPublicView {
   isHost: boolean;
   alive: boolean;
   connected: boolean;
-  handCount: number;
+  handCount: number | null; // null when PHANTOM_SHROUD hides count from opponents
   skipDraw: boolean;
   blocked: boolean;
+  powerUps: PowerUpId[];
+  bypassRemaining?: number;
   revealedHand?: CardInstance[];
 }
 
@@ -123,12 +174,13 @@ export interface CombatLogEntry {
   id: string;
   timestamp: number;
   text: string;
-  tone: 'info' | 'danger' | 'defense' | 'action' | 'system';
+  tone: 'info' | 'danger' | 'defense' | 'action' | 'system' | 'booster';
 }
 
 export interface SanitizedGameState {
   roomCode: string;
   phase: GamePhase;
+  settings: RoomSettings;
   players: PlayerPublicView[];
   turnOrder: string[];
   currentTurnIndex: number;
@@ -138,14 +190,21 @@ export interface SanitizedGameState {
   deckCount: number;
   discardCount: number;
   discardTop: CardInstance | null;
+  discardHistory: CardInstance[];
+  powerUpPileCount: number;
+  exiledPowerUps: PowerUpId[];
+  bombRadarAlert: boolean;
   myHand: CardInstance[];
   myId: string;
   actionStack: ActionStackEntry[];
   reactionDeadline: number | null;
+  reactionDurationMs: number;
+  turnDeadline: number | null;
   reactionEligiblePlayerIds: string[];
   reactionAcceptedIds: string[];
   pendingChoice: SanitizedPendingChoice | null;
   drawQueueCount: number;
+  packQueueCount: number;
   winnerId: string | null;
   logs: CombatLogEntry[];
 }
@@ -166,6 +225,15 @@ export interface RoomActionAck {
   playerToken?: string;
 }
 
+export interface ChoiceSubmissionPayload {
+  targetId?: string;
+  cardId?: string;
+  cardIndex?: number;
+  powerUpId?: PowerUpId;
+  replacePowerUpId?: PowerUpId;
+  skipPack?: boolean;
+}
+
 export interface ClientToServerEvents {
   'room:create': (
     payload: { playerName: string; playerToken?: string },
@@ -181,7 +249,14 @@ export interface ClientToServerEvents {
   ) => void;
   'room:leave': () => void;
   'room:addBot': (ack?: (res: RoomActionAck) => void) => void;
-  'room:removeBot': (payload: { botId: string }, ack?: (res: RoomActionAck) => void) => void;
+  'room:removeBot': (
+    payload: { botId: string },
+    ack?: (res: RoomActionAck) => void
+  ) => void;
+  'room:updateSettings': (
+    payload: { settings: Partial<RoomSettings> },
+    ack?: (res: RoomActionAck) => void
+  ) => void;
   'room:updateDeck': (
     payload: { deckConfig: DeckConfig },
     ack?: (res: RoomActionAck) => void
@@ -190,9 +265,10 @@ export interface ClientToServerEvents {
     payload: { preset: 'STANDARD' | 'CHAOS' | 'RESET' },
     ack?: (res: RoomActionAck) => void
   ) => void;
+  'room:autoScaleDeck': (ack?: (res: RoomActionAck) => void) => void;
   'game:start': (ack?: (res: RoomActionAck) => void) => void;
   'game:playCard': (
-    payload: { cardId: string; targetId?: string },
+    payload: { cardId: string; targetId?: string; siphonPowerUpId?: PowerUpId },
     ack?: (res: RoomActionAck) => void
   ) => void;
   'game:react': (
@@ -201,7 +277,11 @@ export interface ClientToServerEvents {
   ) => void;
   'game:acceptReaction': (ack?: (res: RoomActionAck) => void) => void;
   'game:submitChoice': (
-    payload: { targetId?: string; cardId?: string; cardIndex?: number },
+    payload: ChoiceSubmissionPayload,
+    ack?: (res: RoomActionAck) => void
+  ) => void;
+  'game:reorderPowerUps': (
+    payload: { fromIndex: number; toIndex: number },
     ack?: (res: RoomActionAck) => void
   ) => void;
   'game:endTurn': (ack?: (res: RoomActionAck) => void) => void;
@@ -211,6 +291,15 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   'state:update': (state: SanitizedGameState) => void;
   'deck:reshuffled': (payload: { count: number; message: string }) => void;
-  'banner:notify': (payload: { message: string; tone: 'info' | 'danger' | 'defense' | 'action' | 'system' }) => void;
+  'powerup:triggered': (payload: {
+    playerId: string;
+    powerUpId: PowerUpId;
+    label: string;
+    exiled?: boolean;
+  }) => void;
+  'banner:notify': (payload: {
+    message: string;
+    tone: 'info' | 'danger' | 'defense' | 'action' | 'system' | 'booster';
+  }) => void;
   'error:toast': (payload: { message: string }) => void;
 }
