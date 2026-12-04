@@ -14,8 +14,10 @@ import {
 } from '@bomb/shared';
 import {
   acceptReaction,
+  activatePowerUp,
   addPlayer,
   applyAutoScaleDeck,
+  counterAttachedTimeBomb,
   createRoomState,
   endTurn,
   getPlayer,
@@ -50,7 +52,7 @@ app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     game: 'BOMB!',
-    version: '2.0.0',
+    version: '4.0.0',
     rooms: rooms.size,
     timestamp: Date.now(),
   });
@@ -71,7 +73,7 @@ if (fs.existsSync(path.join(clientDistDir, 'index.html'))) {
 } else {
   app.get('/', (_req, res) => {
     res.status(200).json({
-      name: 'BOMB! v2.0 Multiplayer Game Server',
+      name: 'BOMB! v4.0 Multiplayer Game Server',
       status: 'online',
       health: '/health',
     });
@@ -564,6 +566,7 @@ io.on('connection', (socket) => {
     record.state.pendingChoice = null;
     record.state.drawQueue = [];
     record.state.packQueue = [];
+    record.state.bombQueue = [];
     record.state.turnDeadline = null;
     record.state.reactionDeadline = null;
     for (const p of record.state.players) {
@@ -572,6 +575,9 @@ io.on('connection', (socket) => {
       p.powerUps = [];
       p.blocked = false;
       p.skipDraw = false;
+      p.attachedTimeBomb = null;
+      p.smokeScreened = false;
+      p.minimalistShield = false;
     }
     syncRoom(record);
     ack?.({ ok: true });
@@ -645,6 +651,36 @@ io.on('connection', (socket) => {
     ack?.({ ok: true });
   });
 
+  socket.on('game:counterTimeBomb', ({ cardId }, ack) => {
+    const mem = getMembership(socket);
+    if (!mem) return ack?.({ ok: false, error: 'NOT IN A ROOM' });
+    const { record, playerId } = mem;
+    const res = counterAttachedTimeBomb(record.state, playerId, cardId);
+    if (!res.ok) {
+      socket.emit('error:toast', {
+        message: res.error || 'CANNOT COUNTER TIME BOMB',
+      });
+      return ack?.(res);
+    }
+    syncRoom(record);
+    ack?.({ ok: true });
+  });
+
+  socket.on('powerup:activate', ({ powerUpId }, ack) => {
+    const mem = getMembership(socket);
+    if (!mem) return ack?.({ ok: false, error: 'NOT IN A ROOM' });
+    const { record, playerId } = mem;
+    const res = activatePowerUp(record.state, playerId, powerUpId);
+    if (!res.ok) {
+      socket.emit('error:toast', {
+        message: res.error || 'CANNOT ACTIVATE POWER-UP',
+      });
+      return ack?.(res);
+    }
+    syncRoom(record);
+    ack?.({ ok: true });
+  });
+
   socket.on('game:endTurn', (ack) => {
     const mem = getMembership(socket);
     if (!mem) return ack?.({ ok: false, error: 'NOT IN A ROOM' });
@@ -675,5 +711,5 @@ io.on('connection', (socket) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`BOMB! v2.0 Game Server listening on port ${PORT}`);
+  console.log(`BOMB! v4.0 Game Server listening on port ${PORT}`);
 });

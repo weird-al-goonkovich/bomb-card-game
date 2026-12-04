@@ -2,6 +2,7 @@ import type { PowerUpId } from './powerups.js';
 
 export const CORE_CARD_TYPES = [
   'BOMB',
+  'TIME_BOMB',
   'DEFUSE',
   'MIRROR',
   'DISABLE',
@@ -9,11 +10,13 @@ export const CORE_CARD_TYPES = [
   'BLOCK',
   'GRAB',
   'DONATION',
+  'BURN',
   'REVEAL',
   'SHUFFLE',
   'REVERSE',
   'SEARCH',
   'JUNKYARD',
+  'SALVAGE',
   'DRAW',
   'DOUBLE_DRAW',
   'TRIPLE_DRAW',
@@ -53,6 +56,19 @@ export interface RoomSettings {
   maxPlayers: number; // 2..8, default 8
   reactionTimerSec: number; // 3..30, default 8
   turnTimerSec: number; // 0 (off) or 15..60, default 30
+}
+
+export interface AttachedTimeBomb {
+  ticksRemaining: number;
+  sourcePlayerId: string;
+  card: CardInstance;
+  chronoSkipCount?: number;
+}
+
+export interface CardCounterInfo {
+  bombs: number;
+  timeBombs: number;
+  defuses: number;
 }
 
 export interface CardMetadata {
@@ -104,6 +120,7 @@ export type SanitizedPendingChoice =
       targetId: string;
       targetHandCount: number;
       remainingPicks: number;
+      bombIndices?: number[]; // Private to actorId when holding MAGNETIC_GLOVES
     }
   | {
       type: 'DONATION_PICK_TARGET';
@@ -135,12 +152,19 @@ export type SanitizedPendingChoice =
       cardCount: number;
     }
   | {
+      type: 'SALVAGE_PICK';
+      actorId: string;
+      cards?: CardInstance[];
+      cardCount: number;
+    }
+  | {
       type: 'POWER_UP_PICK';
       actorId: string;
       packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE';
       options?: PowerUpId[];
       optionCount: number;
       needsReplace: boolean;
+      maxSlots: number;
     }
   | {
       type: 'POWER_SIPHON_PICK';
@@ -153,6 +177,26 @@ export type SanitizedPendingChoice =
       actorId: string;
       stolenPowerUpId: PowerUpId;
       fromPlayerId: string;
+    }
+  | {
+      type: 'TIME_THIEF_PICK';
+      actorId: string;
+      afflictedPlayerIds: string[];
+      validTargetIds: string[];
+    }
+  | {
+      type: 'WIRE_CUTTER_DISCARD';
+      actorId: string;
+      requiredCount: number;
+    }
+  | {
+      type: 'SLEIGHT_SWAP_PICK';
+      actorId: string;
+      discardTop: CardInstance;
+    }
+  | {
+      type: 'FORTIFY_EXILE_PICK';
+      actorId: string;
     };
 
 export interface PlayerPublicView {
@@ -162,12 +206,18 @@ export interface PlayerPublicView {
   isHost: boolean;
   alive: boolean;
   connected: boolean;
-  handCount: number | null; // null when PHANTOM_SHROUD hides count from opponents
+  handCount: number | null;
   skipDraw: boolean;
   blocked: boolean;
+  smokeScreened?: boolean;
+  minimalistShield?: boolean;
+  attachedTimeBomb: { ticksRemaining: number; sourcePlayerId: string } | null;
   powerUps: PowerUpId[];
+  maxPowerUpSlots: number;
   bypassRemaining?: number;
   overclockPlaysRemaining?: number;
+  wireCutterAvailable?: boolean;
+  sleightAvailable?: boolean;
   revealedHand?: CardInstance[];
 }
 
@@ -195,6 +245,7 @@ export interface SanitizedGameState {
   powerUpPileCount: number;
   exiledPowerUps: PowerUpId[];
   bombRadarAlert: boolean;
+  cardCounterInfo?: CardCounterInfo;
   myHand: CardInstance[];
   myId: string;
   actionStack: ActionStackEntry[];
@@ -228,7 +279,9 @@ export interface RoomActionAck {
 
 export interface ChoiceSubmissionPayload {
   targetId?: string;
+  sourcePlayerId?: string;
   cardId?: string;
+  cardIds?: string[];
   cardIndex?: number;
   powerUpId?: PowerUpId;
   replacePowerUpId?: PowerUpId;
@@ -274,6 +327,14 @@ export interface ClientToServerEvents {
   ) => void;
   'game:react': (
     payload: { cardId: string },
+    ack?: (res: RoomActionAck) => void
+  ) => void;
+  'game:counterTimeBomb': (
+    payload: { cardId: string },
+    ack?: (res: RoomActionAck) => void
+  ) => void;
+  'powerup:activate': (
+    payload: { powerUpId: PowerUpId },
     ack?: (res: RoomActionAck) => void
   ) => void;
   'game:acceptReaction': (ack?: (res: RoomActionAck) => void) => void;

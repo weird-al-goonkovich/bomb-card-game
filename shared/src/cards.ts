@@ -1,6 +1,7 @@
 import {
   ALL_CARD_TYPES,
   BOOSTER_CARD_TYPES,
+  type ActionStackEntry,
   type CardGroup,
   type CardMetadata,
   type CardType,
@@ -41,6 +42,22 @@ export function isBoosterCardType(type: CardType): boolean {
   return (BOOSTER_CARD_TYPES as readonly string[]).includes(type);
 }
 
+/**
+ * Walks down the actionStack past all MIRROR and DISABLE entries
+ * to find the true underlying threat/attack card.
+ */
+export function getRootThreat(
+  stack: ActionStackEntry[]
+): ActionStackEntry | null {
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const t = stack[i].card.type;
+    if (t !== 'MIRROR' && t !== 'DISABLE') {
+      return stack[i];
+    }
+  }
+  return null;
+}
+
 export const CARD_METADATA: Record<CardType, CardMetadata> = {
   BOMB: {
     type: 'BOMB',
@@ -50,9 +67,25 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.HAZARD,
     defaultCount: 6,
     description:
-      'Safe to draw into your hand as a weapon! Play during ACTION PHASE to threaten the next alive player, or counter an incoming Bomb.',
+      'Safe to draw into your hand as a weapon! Play in ACTION PHASE to threaten the next alive player, counter an incoming or Mirrored BOMB, or destroy an attached TIME BOMB.',
     counterRules:
       'Counterable by DEFUSE, MIRROR, or another BOMB. Cannot be DISABLED.',
+    canPlayInActionPhase: true,
+    canPlayInReactionPhase: true,
+    isGlobal: false,
+    isTargetedAggressive: true,
+  },
+  TIME_BOMB: {
+    type: 'TIME_BOMB',
+    label: 'TIME BOMB',
+    shortLabel: 'T-BOMB',
+    group: 'HAZARD',
+    color: '#FF5500',
+    defaultCount: 3,
+    description:
+      'Safe to draw! Attaches a 3-turn ticking Time Bomb to the next alive player (detonates at 0). Second attach ticks -1 immediately. Counterable in REACTION or ACTION PHASE (even while BLOCKED).',
+    counterRules:
+      'Counterable ONLY by DEFUSE (destroys), BOMB (destroys), or TIME BOMB (passes fresh 3-turn bomb). Cannot be MIRRORED or DISABLED.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -66,9 +99,10 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DEFENSE,
     defaultCount: 6,
     description:
-      'Neutralizes an incoming Bomb chain and sends all cards on the reaction stack safely to the discard pile.',
-    counterRules: 'Playable only in reaction to a Bomb (allowed even while BLOCKED).',
-    canPlayInActionPhase: false,
+      'Neutralizes an incoming or Mirrored BOMB chain (discarding all stack cards), OR destroys an incoming or attached TIME BOMB on yourself (even while BLOCKED).',
+    counterRules:
+      'Playable in reaction to BOMB/TIME BOMB, or in ACTION PHASE to clear an attached TIME BOMB.',
+    canPlayInActionPhase: true,
     canPlayInReactionPhase: true,
     isGlobal: false,
     isTargetedAggressive: false,
@@ -81,9 +115,9 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DEFENSE,
     defaultCount: 6,
     description:
-      'Deflects an incoming targeted aggressive card (SKIP, BLOCK, GRAB, DONATION, REVEAL, POWER SIPHON, BOMB, or MIRROR) back to the sender.',
+      'Deflects an incoming targeted attack (BOMB, SKIP, BLOCK, GRAB, DONATION, BURN, REVEAL, POWER SIPHON, or MIRROR) back to the sender.',
     counterRules:
-      'Counterable by MIRROR or DISABLE. Cannot Mirror global cards. Allowed even while BLOCKED.',
+      'Counterable by MIRROR or DISABLE (or BOMB if root threat is BOMB). Cannot Mirror TIME BOMB or global cards. Allowed while BLOCKED.',
     canPlayInActionPhase: false,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -97,9 +131,9 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DEFENSE,
     defaultCount: 5,
     description:
-      'Cancels the top non-Bomb card on the reaction stack, OR clears active SKIP / BLOCK status effects on yourself during your turn.',
+      'Cancels the top non-BOMB, non-TIME BOMB card on the reaction stack (including BURN, SALVAGE, and globals), OR cleanses active SKIP/BLOCK on yourself.',
     counterRules:
-      'Cannot disable a BOMB. Counterable by DISABLE. Allowed even while BLOCKED.',
+      'Cannot disable BOMB or TIME BOMB. Counterable by DISABLE. Allowed while BLOCKED.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -113,7 +147,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.AGGRESSIVE,
     defaultCount: 4,
     description:
-      'Sets SKIP DRAW on the next alive player in turn direction, preventing their mandatory end-of-turn draw.',
+      'Sets SKIP DRAW on the next alive player in turn direction, skipping their End-Turn draw (attached TIME BOMBs still tick down at turn end).',
     counterRules: 'Counterable by MIRROR or DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -128,7 +162,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.AGGRESSIVE,
     defaultCount: 4,
     description:
-      'Prevents the next alive player from initiating proactive plays during their ACTION PHASE. Reactions & defenses remain fully allowed.',
+      'Prevents the next alive player from initiating proactive plays in ACTION PHASE. Never restricts reactions, DISABLE self-cleanse, or clearing an attached TIME BOMB.',
     counterRules: 'Counterable by MIRROR or DISABLE. Cleared by DISABLE on self.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -159,6 +193,21 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     defaultCount: 4,
     description:
       'Pick any alive opponent; they must choose 1 card from their own hand to hand over to you.',
+    counterRules: 'Counterable by MIRROR or DISABLE.',
+    canPlayInActionPhase: true,
+    canPlayInReactionPhase: false,
+    isGlobal: false,
+    isTargetedAggressive: true,
+  },
+  BURN: {
+    type: 'BURN',
+    label: 'BURN',
+    shortLabel: 'BURN',
+    group: 'AGGRESSIVE',
+    color: GROUP_COLORS.AGGRESSIVE,
+    defaultCount: 3,
+    description:
+      'Forces the next alive player in turn direction to discard 1 random card from their hand directly into the discard pile (respects KEVLAR POCKET).',
     counterRules: 'Counterable by MIRROR or DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -239,6 +288,21 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     isGlobal: false,
     isTargetedAggressive: false,
   },
+  SALVAGE: {
+    type: 'SALVAGE',
+    label: 'SALVAGE',
+    shortLabel: 'SALVAGE',
+    group: 'CONTROL',
+    color: GROUP_COLORS.CONTROL,
+    defaultCount: 3,
+    description:
+      'Privately inspect the top 3 most recently played cards in the discard pile and take 1 into your hand. Unplayable if discard pile is empty.',
+    counterRules: 'Counterable by DISABLE.',
+    canPlayInActionPhase: true,
+    canPlayInReactionPhase: false,
+    isGlobal: false,
+    isTargetedAggressive: false,
+  },
   DRAW: {
     type: 'DRAW',
     label: 'DRAW',
@@ -246,7 +310,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     group: 'DRAW_RISK',
     color: GROUP_COLORS.DRAW_RISK,
     defaultCount: 5,
-    description: 'Immediately draw 1 card from the draw pile.',
+    description: 'Immediately draw 1 card directly into your hand.',
     counterRules: 'Counterable by DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -261,7 +325,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DRAW_RISK,
     defaultCount: 4,
     description:
-      'Draw 2 cards directly into your hand (Bombs drawn are safe weapons!).',
+      'Draw 2 cards directly into your hand (Bombs & Time Bombs drawn are safe weapons!).',
     counterRules: 'Counterable by DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -276,7 +340,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DRAW_RISK,
     defaultCount: 3,
     description:
-      'Draw 3 cards directly into your hand (Bombs drawn are safe weapons!).',
+      'Draw 3 cards directly into your hand (Bombs & Time Bombs drawn are safe weapons!).',
     counterRules: 'Counterable by DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -291,7 +355,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.DRAW_RISK,
     defaultCount: 2,
     description:
-      'Draw 4 cards directly into your hand (Bombs drawn are safe weapons!).',
+      'Draw 4 cards directly into your hand (Bombs & Time Bombs drawn are safe weapons!).',
     counterRules: 'Counterable by DISABLE.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -321,7 +385,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     color: GROUP_COLORS.CHAOS,
     defaultCount: 2,
     description:
-      'Global wipe: returns all alive hands and the entire discard pile to the draw pile, shuffles, and deals 3 cards directly to each alive player.',
+      'Global wipe: returns all alive hands and the entire discard pile to the draw pile, shuffles, and deals 3 cards to each alive player (attached TIME BOMBs stay intact).',
     counterRules: 'Global: any alive player may DISABLE. Cannot be MIRRORED.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: false,
@@ -407,8 +471,9 @@ export function createDefaultDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
 }
 
 export function createChaosDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
-  const base: DeckConfig = {
-    BOMB: 12,
+  return {
+    BOMB: 10,
+    TIME_BOMB: 5,
     DEFUSE: 10,
     MIRROR: 10,
     DISABLE: 8,
@@ -416,11 +481,13 @@ export function createChaosDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
     BLOCK: 6,
     GRAB: 6,
     DONATION: 6,
+    BURN: 5,
     REVEAL: 5,
     SHUFFLE: 5,
     REVERSE: 6,
     SEARCH: 4,
     JUNKYARD: 4,
+    SALVAGE: 4,
     DRAW: 4,
     DOUBLE_DRAW: 5,
     TRIPLE_DRAW: 5,
@@ -432,7 +499,6 @@ export function createChaosDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
     SUPPLY_DROP: mode === 'CLASSIC' ? 0 : 4,
     POWER_SIPHON: mode === 'CLASSIC' ? 0 : 5,
   };
-  return base;
 }
 
 export function autoScaleDeckConfig(
@@ -451,7 +517,6 @@ export function autoScaleDeckConfig(
       scaled[type] = Math.max(1, Math.round(base[type] * scale));
     }
   }
-  // Ensure at least playerCount + 2 Bombs for exciting 6-8p matches
   scaled.BOMB = Math.max(scaled.BOMB, p + 2);
   scaled.DEFUSE = Math.max(scaled.DEFUSE, p + 2);
   return scaled;
@@ -476,7 +541,7 @@ export function validateDeckConfig(
       errors.push(`${type} must be 0 in CLASSIC mode`);
     }
     totalCards += val;
-    if (type !== 'BOMB') {
+    if (type !== 'BOMB' && type !== 'TIME_BOMB') {
       nonBombCards += val;
     }
   }

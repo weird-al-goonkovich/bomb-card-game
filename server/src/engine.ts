@@ -6,11 +6,13 @@ import {
   POWER_UP_METADATA,
   autoScaleDeckConfig,
   createDefaultDeckConfig,
+  getRootThreat,
   isBoosterCardType,
   validateDeckConfig,
   type ActionStackEntry,
+  type AttachedTimeBomb,
+  type CardCounterInfo,
   type CardInstance,
-  type CardType,
   type ChoiceSubmissionPayload,
   type CombatLogEntry,
   type DeckConfig,
@@ -34,10 +36,18 @@ export interface ServerPlayer {
   hand: CardInstance[];
   skipDraw: boolean;
   blocked: boolean;
+  smokeScreened: boolean;
+  minimalistShield: boolean;
+  attachedTimeBomb: AttachedTimeBomb | null;
   powerUps: PowerUpId[];
   quickDrawUsedThisTurn: boolean;
   proactivePlaysThisTurn: number;
+  cardsPlayedThisTurn: number;
+  playedBombThisTurn: boolean;
+  turnsWithoutBomb: number;
   bypassUsedThisTurn: number;
+  wireCutterUsedThisTurn: boolean;
+  sleightUsedThisTurn: boolean;
   chaosCoreTurns: number;
 }
 
@@ -48,6 +58,12 @@ export interface QueuedDraw {
 export interface QueuedPack {
   playerId: string;
   packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE';
+}
+
+export interface QueuedBombAttack {
+  actorId: string;
+  targetId: string;
+  card: CardInstance;
 }
 
 export type InternalPendingChoice =
@@ -91,6 +107,12 @@ export type InternalPendingChoice =
       sourceCard: CardInstance;
     }
   | {
+      type: 'SALVAGE_PICK';
+      actorId: string;
+      cards: CardInstance[];
+      sourceCard: CardInstance;
+    }
+  | {
       type: 'POWER_UP_PICK';
       actorId: string;
       packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE';
@@ -110,6 +132,25 @@ export type InternalPendingChoice =
       stolenPowerUpId: PowerUpId;
       fromPlayerId: string;
       sourceCard?: CardInstance;
+    }
+  | {
+      type: 'TIME_THIEF_PICK';
+      actorId: string;
+      afflictedPlayerIds: string[];
+      validTargetIds: string[];
+    }
+  | {
+      type: 'WIRE_CUTTER_DISCARD';
+      actorId: string;
+      mode: 'REACTION' | 'ATTACHED';
+    }
+  | {
+      type: 'SLEIGHT_SWAP_PICK';
+      actorId: string;
+    }
+  | {
+      type: 'FORTIFY_EXILE_PICK';
+      actorId: string;
     };
 
 export interface EngineCallbacks {
@@ -149,6 +190,7 @@ export interface ServerGameState {
   pendingChoice: InternalPendingChoice | null;
   drawQueue: QueuedDraw[];
   packQueue: QueuedPack[];
+  bombQueue: QueuedBombAttack[];
   pendingEndTurn: boolean;
   revealedHands: Record<string, string[]>;
   winnerId: string | null;
@@ -199,6 +241,7 @@ export function createRoomState(
     pendingChoice: null,
     drawQueue: [],
     packQueue: [],
+    bombQueue: [],
     pendingEndTurn: false,
     revealedHands: {},
     winnerId: null,
@@ -250,6 +293,15 @@ export function isChaosMode(state: ServerGameState): boolean {
   return state.settings.gameMode === 'CHAOS';
 }
 
+export function getMaxPowerUpSlots(
+  state: ServerGameState,
+  player: ServerPlayer | undefined
+): number {
+  if (!player || !isChaosMode(state)) return 3;
+  // FORTIFY expands tray to 4 slots (cannot be copied by MIMIC!)
+  return player.powerUps.includes('FORTIFY') ? 4 : 3;
+}
+
 export function getEffectivePowerUpCount(
   state: ServerGameState,
   player: ServerPlayer | undefined,
@@ -261,7 +313,12 @@ export function getEffectivePowerUpCount(
     const pid = player.powerUps[i];
     if (pid === targetId) {
       count += 1;
-    } else if (pid === 'MIMIC' && i > 0 && player.powerUps[i - 1] === targetId) {
+    } else if (
+      pid === 'MIMIC' &&
+      targetId !== 'FORTIFY' &&
+      i > 0 &&
+      player.powerUps[i - 1] === targetId
+    ) {
       count += 1;
     }
   }
@@ -287,11 +344,6 @@ function emitPowerUpTrigger(
   state.callbacks.onPowerUpTriggered?.(player.id, powerUpId, label, exiled);
 }
 
-/**
- * Consumes a 1-use Power-Up (BLAST_VEST, AUTO_DEFLECTOR, GLASS_CANNON).
- * If MIMIC is immediately to its right, MIMIC triggers and is permanently exiled FIRST,
- * preserving the original Power-Up for a second use!
- */
 export function consumeOneUsePowerUp(
   state: ServerGameState,
   player: ServerPlayer | undefined,
@@ -299,7 +351,8 @@ export function consumeOneUsePowerUp(
 ): PowerUpId | null {
   if (!player || !isChaosMode(state)) return null;
   const mimicIdx = player.powerUps.findIndex(
-    (pid, idx) => pid === 'MIMIC' && idx > 0 && player.powerUps[idx - 1] === targetId
+    (pid, idx) =>
+      pid === 'MIMIC' && idx > 0 && player.powerUps[idx - 1] === targetId
   );
   if (mimicIdx !== -1) {
     player.powerUps.splice(mimicIdx, 1);
@@ -390,10 +443,18 @@ export function addPlayer(
     hand: [],
     skipDraw: false,
     blocked: false,
+    smokeScreened: false,
+    minimalistShield: false,
+    attachedTimeBomb: null,
     powerUps: [],
     quickDrawUsedThisTurn: false,
     proactivePlaysThisTurn: 0,
+    cardsPlayedThisTurn: 0,
+    playedBombThisTurn: false,
+    turnsWithoutBomb: 0,
     bypassUsedThisTurn: 0,
+    wireCutterUsedThisTurn: false,
+    sleightUsedThisTurn: false,
     chaosCoreTurns: 0,
   };
   state.players.push(player);
@@ -470,9 +531,7 @@ export function updateRoomSettings(
   if (modeChanged) {
     if (next.gameMode === 'CLASSIC') {
       for (const type of ALL_CARD_TYPES) {
-        if (isBoosterCardType(type)) {
-          state.deckConfig[type] = 0;
-        }
+        if (isBoosterCardType(type)) state.deckConfig[type] = 0;
       }
     } else {
       for (const type of ALL_CARD_TYPES) {
@@ -543,7 +602,6 @@ export function startGame(state: ServerGameState): EngineActionResult {
     };
   }
 
-  // Enforce Classic booster lock
   if (state.settings.gameMode === 'CLASSIC') {
     for (const type of ALL_CARD_TYPES) {
       if (isBoosterCardType(type)) state.deckConfig[type] = 0;
@@ -559,15 +617,11 @@ export function startGame(state: ServerGameState): EngineActionResult {
     return { ok: false, error: validation.errors[0] };
   }
 
-  // Deal initial 5-card hands directly from the full shuffled deck (Bombs are safe weapons when drawn!)
   const fullDeck: CardInstance[] = [];
   for (const type of ALL_CARD_TYPES) {
     const count = state.deckConfig[type] ?? 0;
     for (let i = 0; i < count; i++) {
-      fullDeck.push({
-        id: nextUid(state, 'c'),
-        type,
-      });
+      fullDeck.push({ id: nextUid(state, 'c'), type });
     }
   }
 
@@ -577,11 +631,19 @@ export function startGame(state: ServerGameState): EngineActionResult {
     player.alive = true;
     player.skipDraw = false;
     player.blocked = false;
+    player.smokeScreened = false;
+    player.minimalistShield = false;
+    player.attachedTimeBomb = null;
     player.hand = [];
     player.powerUps = [];
     player.quickDrawUsedThisTurn = false;
     player.proactivePlaysThisTurn = 0;
+    player.cardsPlayedThisTurn = 0;
+    player.playedBombThisTurn = false;
+    player.turnsWithoutBomb = 0;
     player.bypassUsedThisTurn = 0;
+    player.wireCutterUsedThisTurn = false;
+    player.sleightUsedThisTurn = false;
     player.chaosCoreTurns = 0;
     for (let i = 0; i < 5; i++) {
       const dealt = fullDeck.shift();
@@ -604,6 +666,7 @@ export function startGame(state: ServerGameState): EngineActionResult {
   state.pendingChoice = null;
   state.drawQueue = [];
   state.packQueue = [];
+  state.bombQueue = [];
   state.pendingEndTurn = false;
   state.revealedHands = {};
   state.winnerId = null;
@@ -622,17 +685,12 @@ export function startGame(state: ServerGameState): EngineActionResult {
     `MATCH STARTED (${state.settings.gameMode} MODE)! ${first?.name ?? 'PLAYER'} TAKES THE FIRST TURN.`,
     'system'
   );
-  state.callbacks.onBanner?.(
-    `${state.settings.gameMode} MODE - WATCH FOR BOMBS`,
-    'system'
-  );
+  state.callbacks.onBanner?.(`${state.settings.gameMode} MODE - LIVE!`, 'system');
   return { ok: true };
 }
 
 export function ensureDrawPileAvailable(state: ServerGameState): boolean {
-  if (state.drawPile.length > 0) {
-    return true;
-  }
+  if (state.drawPile.length > 0) return true;
   if (state.discardPile.length > 0) {
     const count = state.discardPile.length;
     state.drawPile.push(...state.discardPile);
@@ -649,11 +707,7 @@ export function ensureDrawPileAvailable(state: ServerGameState): boolean {
   return false;
 }
 
-
-function drawTopCard(
-  state: ServerGameState,
-  player: ServerPlayer
-): boolean {
+function drawTopCard(state: ServerGameState, player: ServerPlayer): boolean {
   if (!ensureDrawPileAvailable(state)) return false;
   const drawn = state.drawPile.shift();
   if (!drawn) return false;
@@ -685,6 +739,7 @@ function checkWinCondition(state: ServerGameState): boolean {
     state.pendingChoice = null;
     state.drawQueue = [];
     state.packQueue = [];
+    state.bombQueue = [];
     state.pendingEndTurn = false;
     if (alive[0]) {
       addLog(state, `${alive[0].name} SURVIVED AND WINS THE MATCH!`, 'system');
@@ -696,7 +751,6 @@ function checkWinCondition(state: ServerGameState): boolean {
   }
   return false;
 }
-
 
 function openReactionWindow(
   state: ServerGameState,
@@ -754,13 +808,48 @@ function getPowerSiphonTargets(
     .map((p) => ({ playerId: p.id, powerUps: [...p.powerUps] }));
 }
 
+function triggerVolatileCoreForAll(state: ServerGameState): void {
+  if (!isChaosMode(state)) return;
+  for (const p of getAlivePlayers(state)) {
+    const vc = getEffectivePowerUpCount(state, p, 'VOLATILE_CORE');
+    if (vc > 0) {
+      for (let i = 0; i < vc; i++) drawTopCard(state, p);
+      emitPowerUpTrigger(state, p, 'VOLATILE_CORE');
+      addLog(state, `VOLATILE CORE DREW ${vc} CARD(S) FOR ${p.name}!`, 'booster');
+    }
+  }
+}
+
+function triggerRecyclerIfNeeded(
+  state: ServerGameState,
+  player: ServerPlayer
+): void {
+  const rc = getEffectivePowerUpCount(state, player, 'RECYCLER');
+  if (rc <= 0) return;
+  const interval = rc >= 2 ? 2 : 3;
+  if (
+    player.cardsPlayedThisTurn > 0 &&
+    player.cardsPlayedThisTurn % interval === 0 &&
+    state.discardPile.length > 0
+  ) {
+    const bottom = state.discardPile.shift()!;
+    player.hand.push(bottom);
+    emitPowerUpTrigger(state, player, 'RECYCLER');
+    addLog(
+      state,
+      `RECYCLER PULLED 1 CARD FROM BOTTOM OF DISCARD FOR ${player.name}!`,
+      'booster'
+    );
+  }
+}
+
 function pushToStackAndOpenReaction(
   state: ServerGameState,
   entry: ActionStackEntry,
   customDurationMs?: number
 ): void {
   state.actionStack.push(entry);
-  if (entry.card.type === 'BOMB') {
+  if (entry.card.type === 'BOMB' || entry.card.type === 'TIME_BOMB') {
     openReactionWindow(
       state,
       entry.targetId ? [entry.targetId] : [],
@@ -814,6 +903,308 @@ export function reorderPowerUps(
   return { ok: true };
 }
 
+function getTimeBombStartTicks(
+  state: ServerGameState,
+  caster: ServerPlayer | undefined
+): number {
+  const sw = getEffectivePowerUpCount(state, caster, 'SHORT_WICK');
+  if (sw >= 2) return 1;
+  if (sw === 1) return 2;
+  return 3;
+}
+
+function attachOrAdvanceTimeBomb(
+  state: ServerGameState,
+  target: ServerPlayer,
+  sourcePlayerId: string,
+  tbCard: CardInstance,
+  customTicks?: number
+): void {
+  const caster = getPlayer(state, sourcePlayerId);
+  const startTicks = customTicks ?? getTimeBombStartTicks(state, caster);
+  if (caster && hasPowerUp(state, caster, 'SHORT_WICK') && customTicks === undefined) {
+    emitPowerUpTrigger(state, caster, 'SHORT_WICK');
+  }
+
+  if (target.attachedTimeBomb) {
+    // Second TIME_BOMB reduces timer by 1 immediately (detonating if already at 1!)
+    state.discardPile.push(tbCard);
+    target.attachedTimeBomb.ticksRemaining -= 1;
+    addLog(
+      state,
+      `SECOND TIME BOMB ACCELERATED ${target.name}'S TIMER TO ${target.attachedTimeBomb.ticksRemaining}!`,
+      'danger'
+    );
+    if (target.attachedTimeBomb.ticksRemaining <= 0) {
+      detonateAttachedTimeBomb(state, target);
+    }
+    return;
+  }
+
+  target.attachedTimeBomb = {
+    ticksRemaining: startTicks,
+    sourcePlayerId,
+    card: tbCard,
+    chronoSkipCount: 0,
+  };
+  addLog(
+    state,
+    `TIME BOMB ATTACHED TO ${target.name} (${startTicks} TURNS)!`,
+    'danger'
+  );
+  state.callbacks.onBanner?.(
+    `TIME BOMB ON ${target.name} (${startTicks}T)!`,
+    'danger'
+  );
+}
+
+function detonateAttachedTimeBomb(
+  state: ServerGameState,
+  victim: ServerPlayer
+): void {
+  const tb = victim.attachedTimeBomb;
+  if (!tb || !victim.alive) return;
+
+  // STASIS_FIELD (1-Use): freeze at 1 turn instead of detonating at 0!
+  if (consumeOneUsePowerUp(state, victim, 'STASIS_FIELD')) {
+    tb.ticksRemaining = 1;
+    addLog(
+      state,
+      `${victim.name}'S STASIS FIELD FROZE THE TIME BOMB AT 1 TURN!`,
+      'booster'
+    );
+    state.callbacks.onBanner?.(`${victim.name} FROZE TIME BOMB!`, 'booster');
+    return;
+  }
+
+  // BLAST_VEST (1-Use): survive & shuffle TIME_BOMB into drawPile!
+  if (consumeOneUsePowerUp(state, victim, 'BLAST_VEST')) {
+    victim.attachedTimeBomb = null;
+    state.drawPile.push(tb.card);
+    shuffleArray(state.drawPile, state.rng);
+    addLog(
+      state,
+      `${victim.name} SURVIVED TIME BOMB DETONATION WITH BLAST VEST!`,
+      'booster'
+    );
+    state.callbacks.onBanner?.(`${victim.name} SAVED BY BLAST VEST!`, 'booster');
+    return;
+  }
+
+  // Detonate & eliminate victim!
+  victim.attachedTimeBomb = null;
+  state.discardPile.push(tb.card);
+  addLog(state, `${victim.name}'S TIME BOMB DETONATED!`, 'danger');
+  eliminatePlayer(state, victim, tb.sourcePlayerId);
+  checkWinCondition(state);
+}
+
+/**
+ * Counter an attached TIME_BOMB on yourself during your ACTION_PHASE (even while BLOCKED!).
+ * Allowed cards: DEFUSE (destroys), BOMB (destroys), or TIME_BOMB (passes fresh 3-turn bomb to next alive player).
+ */
+export function counterAttachedTimeBomb(
+  state: ServerGameState,
+  playerId: string,
+  cardId: string
+): EngineActionResult {
+  if (state.phase !== 'ACTION_PHASE') {
+    return { ok: false, error: 'CAN ONLY CLEAR ATTACHED TIME BOMB IN ACTION PHASE' };
+  }
+  if (getActivePlayerId(state) !== playerId) {
+    return { ok: false, error: 'NOT YOUR TURN' };
+  }
+  const player = getPlayer(state, playerId);
+  if (!player || !player.alive || !player.attachedTimeBomb) {
+    return { ok: false, error: 'NO ATTACHED TIME BOMB ON YOU' };
+  }
+  const cardIdx = player.hand.findIndex((c) => c.id === cardId);
+  if (cardIdx === -1) return { ok: false, error: 'CARD NOT IN HAND' };
+  const card = player.hand[cardIdx];
+
+  if (card.type !== 'DEFUSE' && card.type !== 'BOMB' && card.type !== 'TIME_BOMB') {
+    return {
+      ok: false,
+      error: 'ONLY DEFUSE, BOMB, OR TIME BOMB CAN CLEAR AN ATTACHED TIME BOMB',
+    };
+  }
+
+  const attached = player.attachedTimeBomb;
+  player.hand.splice(cardIdx, 1);
+  player.attachedTimeBomb = null;
+  player.cardsPlayedThisTurn += 1;
+
+  if (card.type === 'DEFUSE') {
+    state.discardPile.push(attached.card, card);
+    addLog(state, `${player.name} DEFUSED THEIR ATTACHED TIME BOMB!`, 'defense');
+    triggerScavengerIfOwned(state, player);
+    triggerInsuranceIfOwned(state, player);
+    triggerSecondWindIfOwned(state, player);
+    triggerRecyclerIfNeeded(state, player);
+    return { ok: true };
+  }
+
+  if (card.type === 'BOMB') {
+    player.playedBombThisTurn = true;
+    state.discardPile.push(attached.card, card);
+    addLog(
+      state,
+      `${player.name} DESTROYED THEIR ATTACHED TIME BOMB WITH A BOMB!`,
+      'defense'
+    );
+    triggerBlastShieldIfOwned(state, player);
+    triggerSecondWindIfOwned(state, player);
+    triggerRecyclerIfNeeded(state, player);
+    return { ok: true };
+  }
+
+  // TIME_BOMB transfers a fresh Time Bomb to next alive player!
+  state.discardPile.push(attached.card);
+  const nextTargetId = getNextAlivePlayerId(state, playerId);
+  if (!nextTargetId) {
+    state.discardPile.push(card);
+    return { ok: true };
+  }
+  const targetPlayer = getPlayer(state, nextTargetId);
+  addLog(
+    state,
+    `${player.name} TRANSFERRED A FRESH TIME BOMB TO ${targetPlayer?.name}!`,
+    'danger'
+  );
+  triggerSecondWindIfOwned(state, player);
+  triggerVolatileCoreForAll(state);
+  triggerRecyclerIfNeeded(state, player);
+
+  let customDur: number | undefined;
+  if (hasPowerUp(state, player, 'SHORT_FUSE')) {
+    customDur = Math.max(2, Math.floor(state.settings.reactionTimerSec / 2)) * 1000;
+    emitPowerUpTrigger(state, player, 'SHORT_FUSE');
+  }
+  pushToStackAndOpenReaction(
+    state,
+    {
+      id: nextUid(state, 'stk'),
+      card,
+      actorId: playerId,
+      targetId: nextTargetId,
+      source: 'PLAY',
+      isGlobal: false,
+    },
+    customDur
+  );
+  return { ok: true };
+}
+
+/**
+ * Unified Active Power-Up trigger: WIRE_CUTTER, SLEIGHT_OF_HAND, TIME_THIEF.
+ */
+export function activatePowerUp(
+  state: ServerGameState,
+  playerId: string,
+  powerUpId: PowerUpId
+): EngineActionResult {
+  if (!isChaosMode(state)) {
+    return { ok: false, error: 'POWER-UPS DISABLED IN CLASSIC MODE' };
+  }
+  const player = getPlayer(state, playerId);
+  if (!player || !player.alive) return { ok: false, error: 'PLAYER NOT ALIVE' };
+  if (!hasPowerUp(state, player, powerUpId)) {
+    return { ok: false, error: 'YOU DO NOT HAVE THIS POWER-UP' };
+  }
+
+  if (powerUpId === 'WIRE_CUTTER') {
+    if (player.wireCutterUsedThisTurn) {
+      return { ok: false, error: 'WIRE CUTTER ALREADY USED THIS TURN' };
+    }
+    if (player.hand.length < 2) {
+      return { ok: false, error: 'NEED AT LEAST 2 CARDS IN HAND FOR WIRE CUTTER' };
+    }
+    // Valid during REACTION_PHASE vs BOMB/TIME_BOMB OR ACTION_PHASE while afflicted by TIME_BOMB (even while BLOCKED!)
+    if (state.phase === 'REACTION_PHASE' && state.actionStack.length > 0) {
+      const root = getRootThreat(state.actionStack);
+      const top = state.actionStack[state.actionStack.length - 1];
+      if (
+        (root?.card.type === 'BOMB' || root?.card.type === 'TIME_BOMB') &&
+        top.targetId === playerId
+      ) {
+        state.phase = 'PENDING_CHOICE';
+        state.pendingChoice = {
+          type: 'WIRE_CUTTER_DISCARD',
+          actorId: playerId,
+          mode: 'REACTION',
+        };
+        resetTurnDeadline(state);
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        error: 'WIRE CUTTER ONLY WORKS AGAINST BOMB OR TIME BOMB',
+      };
+    }
+    if (
+      state.phase === 'ACTION_PHASE' &&
+      getActivePlayerId(state) === playerId &&
+      player.attachedTimeBomb
+    ) {
+      state.phase = 'PENDING_CHOICE';
+      state.pendingChoice = {
+        type: 'WIRE_CUTTER_DISCARD',
+        actorId: playerId,
+        mode: 'ATTACHED',
+      };
+      resetTurnDeadline(state);
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error: 'NO ACTIVE BOMB OR ATTACHED TIME BOMB TO DEFUSE',
+    };
+  }
+
+  if (powerUpId === 'SLEIGHT_OF_HAND') {
+    if (state.phase !== 'ACTION_PHASE' || getActivePlayerId(state) !== playerId) {
+      return { ok: false, error: 'ACTIVATE SLEIGHT OF HAND DURING YOUR ACTION PHASE' };
+    }
+    if (player.sleightUsedThisTurn) {
+      return { ok: false, error: 'SLEIGHT OF HAND ALREADY USED THIS TURN' };
+    }
+    if (state.discardPile.length === 0 || player.hand.length === 0) {
+      return { ok: false, error: 'NEED CARDS IN HAND AND DISCARD PILE' };
+    }
+    state.phase = 'PENDING_CHOICE';
+    state.pendingChoice = {
+      type: 'SLEIGHT_SWAP_PICK',
+      actorId: playerId,
+    };
+    resetTurnDeadline(state);
+    return { ok: true };
+  }
+
+  if (powerUpId === 'TIME_THIEF') {
+    if (state.phase !== 'ACTION_PHASE' || getActivePlayerId(state) !== playerId) {
+      return { ok: false, error: 'ACTIVATE TIME THIEF DURING YOUR ACTION PHASE' };
+    }
+    const afflicted = getAlivePlayers(state)
+      .filter((p) => p.attachedTimeBomb !== null)
+      .map((p) => p.id);
+    const opponents = getOtherAliveIds(state, playerId);
+    if (afflicted.length === 0 || opponents.length === 0) {
+      return { ok: false, error: 'NO ATTACHED TIME BOMB TO STEAL' };
+    }
+    state.phase = 'PENDING_CHOICE';
+    state.pendingChoice = {
+      type: 'TIME_THIEF_PICK',
+      actorId: playerId,
+      afflictedPlayerIds: afflicted,
+      validTargetIds: opponents,
+    };
+    resetTurnDeadline(state);
+    return { ok: true };
+  }
+
+  return { ok: false, error: 'THIS POWER-UP IS PASSIVE' };
+}
+
 export function playCard(
   state: ServerGameState,
   playerId: string,
@@ -838,12 +1229,27 @@ export function playCard(
   }
   const card = player.hand[cardIdx];
 
-  // Classic mode strictly blocks all 4 booster cards
   if (!isChaosMode(state) && isBoosterCardType(card.type)) {
     return { ok: false, error: 'BOOSTER CARDS ARE DISABLED IN CLASSIC MODE' };
   }
 
-  // OVERCLOCK: caps proactive plays in ACTION_PHASE to 2 per turn (reactions remain unlimited)
+  // DEFUSE in ACTION_PHASE clears an attached TIME_BOMB on self (even while BLOCKED!)
+  if (card.type === 'DEFUSE') {
+    if (player.attachedTimeBomb) {
+      return counterAttachedTimeBomb(state, playerId, cardId);
+    }
+    return { ok: false, error: 'DEFUSE CAN ONLY BE PLAYED AS A REACTION OR TO CLEAR AN ATTACHED TIME BOMB' };
+  }
+
+  // If BLOCKED and holding an attached TIME_BOMB, BOMB or TIME_BOMB clears it!
+  if (
+    player.blocked &&
+    player.attachedTimeBomb &&
+    (card.type === 'BOMB' || card.type === 'TIME_BOMB')
+  ) {
+    return counterAttachedTimeBomb(state, playerId, cardId);
+  }
+
   if (
     hasPowerUp(state, player, 'OVERCLOCK') &&
     player.proactivePlaysThisTurn >= 2
@@ -854,11 +1260,6 @@ export function playCard(
     };
   }
 
-  // BLOCK rule fix:
-  // While blocked === true, player CANNOT initiate proactive plays in ACTION_PHASE,
-  // EXCEPT:
-  //   1) DISABLE strictly to self-cleanse BLOCK / SKIP
-  //   2) BYPASS_CHIP permitting up to N proactive plays (1, or 2 with MIMIC)
   let usedBypass = false;
   if (player.blocked) {
     if (card.type === 'DISABLE') {
@@ -871,7 +1272,7 @@ export function playCard(
         return {
           ok: false,
           error:
-            'BLOCKED - CANNOT INITIATE PLAYS; REACTIONS STILL ALLOWED (USE DISABLE TO CLEANSE)',
+            'BLOCKED - CANNOT INITIATE PLAYS; REACTIONS & TIME BOMB DEFENSES STILL ALLOWED',
         };
       }
     }
@@ -886,6 +1287,7 @@ export function playCard(
     }
     player.hand.splice(cardIdx, 1);
     player.proactivePlaysThisTurn += 1;
+    player.cardsPlayedThisTurn += 1;
     player.blocked = false;
     player.skipDraw = false;
     state.discardPile.push(card);
@@ -894,32 +1296,30 @@ export function playCard(
       `${player.name} PLAYED DISABLE TO SELF-CLEANSE STATUS EFFECTS`,
       'defense'
     );
-    // SILENCER also triggers on resolving DISABLE
     const silencerCount = getEffectivePowerUpCount(state, player, 'SILENCER');
     if (silencerCount > 0) {
-      for (let i = 0; i < silencerCount; i++) {
-        drawTopCard(state, player);
-      }
+      for (let i = 0; i < silencerCount; i++) drawTopCard(state, player);
       emitPowerUpTrigger(state, player, 'SILENCER');
     }
+    triggerRecyclerIfNeeded(state, player);
     return { ok: true };
   }
 
-  if (card.type === 'DEFUSE' || card.type === 'MIRROR') {
-    return { ok: false, error: `${card.type} CAN ONLY BE PLAYED AS A REACTION` };
+  if (card.type === 'MIRROR') {
+    return { ok: false, error: 'MIRROR CAN ONLY BE PLAYED AS A REACTION' };
   }
 
-  if (card.type === 'JUNKYARD' && state.discardPile.length === 0) {
+  if (
+    (card.type === 'JUNKYARD' || card.type === 'SALVAGE') &&
+    state.discardPile.length === 0
+  ) {
     return { ok: false, error: 'DISCARD PILE IS EMPTY' };
   }
 
   if (card.type === 'POWER_SIPHON') {
     const siphonTargets = getPowerSiphonTargets(state, playerId);
     if (siphonTargets.length === 0) {
-      return {
-        ok: false,
-        error: 'NO OPPONENT HOLDS A POWER-UP TO SIPHON',
-      };
+      return { ok: false, error: 'NO OPPONENT HOLDS A POWER-UP TO SIPHON' };
     }
   }
 
@@ -938,18 +1338,20 @@ export function playCard(
     return { ok: false, error: 'NO VALID TARGETS' };
   }
 
-  // Commit bypass charge if applicable
   if (usedBypass) {
     player.bypassUsedThisTurn += 1;
     emitPowerUpTrigger(state, player, 'BYPASS_CHIP');
     addLog(state, `${player.name} USED BYPASS CHIP WHILE BLOCKED!`, 'booster');
   }
 
-  // Remove card from hand & increment proactive play counter
   player.hand.splice(cardIdx, 1);
   player.proactivePlaysThisTurn += 1;
+  player.cardsPlayedThisTurn += 1;
+  if (card.type === 'BOMB') {
+    player.playedBombThisTurn = true;
+  }
+  triggerRecyclerIfNeeded(state, player);
 
-  // POWER_SIPHON: pick opponent + specific Power-Up (or use direct params)
   if (card.type === 'POWER_SIPHON') {
     const siphonTargets = getPowerSiphonTargets(state, playerId);
     if (targetId && siphonPowerUpId) {
@@ -975,7 +1377,6 @@ export function playCard(
       });
       return { ok: true };
     }
-
     state.phase = 'PENDING_CHOICE';
     state.pendingChoice = {
       type: 'POWER_SIPHON_PICK',
@@ -987,7 +1388,6 @@ export function playCard(
     return { ok: true };
   }
 
-  // Target-selectable aggressive cards: DONATION & REVEAL
   if (card.type === 'DONATION' || card.type === 'REVEAL') {
     const validTargets =
       card.type === 'DONATION'
@@ -1015,7 +1415,6 @@ export function playCard(
       });
       return { ok: true };
     }
-
     state.phase = 'PENDING_CHOICE';
     state.pendingChoice = {
       type:
@@ -1028,14 +1427,17 @@ export function playCard(
     return { ok: true };
   }
 
-  // Directional aggressive cards: BOMB, SKIP, BLOCK, GRAB
+  // Directional aggressive cards: BOMB, TIME_BOMB, SKIP, BLOCK, GRAB, BURN
   if (
     card.type === 'BOMB' ||
+    card.type === 'TIME_BOMB' ||
     card.type === 'SKIP' ||
     card.type === 'BLOCK' ||
-    card.type === 'GRAB'
+    card.type === 'GRAB' ||
+    card.type === 'BURN'
   ) {
-    const nextTargetId = getNextAlivePlayerId(state, playerId);
+    const nextTargets = getNextNAlivePlayerIds(state, playerId, 2);
+    const nextTargetId = nextTargets[0] ?? null;
     if (!nextTargetId) {
       player.hand.push(card);
       return { ok: false, error: 'NO NEXT ALIVE PLAYER' };
@@ -1044,14 +1446,16 @@ export function playCard(
     addLog(
       state,
       `${player.name} LAUNCHED ${CARD_METADATA[card.type].label} AT ${targetPlayer?.name}`,
-      card.type === 'BOMB' ? 'danger' : 'action'
+      card.type === 'BOMB' || card.type === 'TIME_BOMB' ? 'danger' : 'action'
     );
+
     let customDur: number | undefined;
-    if (card.type === 'BOMB') {
+    if (card.type === 'BOMB' || card.type === 'TIME_BOMB') {
       state.callbacks.onBanner?.(
-        `BOMB THROWN AT ${targetPlayer?.name}!`,
+        `${CARD_METADATA[card.type].label} AT ${targetPlayer?.name}!`,
         'danger'
       );
+      triggerVolatileCoreForAll(state);
       if (hasPowerUp(state, player, 'SHORT_FUSE')) {
         const halfSec = Math.max(
           2,
@@ -1059,13 +1463,21 @@ export function playCard(
         );
         customDur = halfSec * 1000;
         emitPowerUpTrigger(state, player, 'SHORT_FUSE');
-        addLog(
-          state,
-          `SHORT FUSE HALVED ${targetPlayer?.name}'S REACTION TIMER TO ${halfSec}S!`,
-          'booster'
-        );
+      }
+      // DOUBLE_BARREL (1-Use): BOMB hits next alive player AND the alive player after them sequentially!
+      if (
+        card.type === 'BOMB' &&
+        nextTargets.length >= 2 &&
+        consumeOneUsePowerUp(state, player, 'DOUBLE_BARREL')
+      ) {
+        state.bombQueue.push({
+          actorId: playerId,
+          targetId: nextTargets[1],
+          card: { id: nextUid(state, 'c_db'), type: 'BOMB' },
+        });
       }
     }
+
     pushToStackAndOpenReaction(
       state,
       {
@@ -1124,18 +1536,6 @@ export function playCard(
   return { ok: true };
 }
 
-function getUnderlyingUncancelledBase(
-  stack: ActionStackEntry[]
-): ActionStackEntry | null {
-  for (let i = stack.length - 1; i >= 0; i--) {
-    const t = stack[i].card.type;
-    if (t !== 'MIRROR' && t !== 'DISABLE') {
-      return stack[i];
-    }
-  }
-  return null;
-}
-
 function triggerSecondWindIfOwned(
   state: ServerGameState,
   player: ServerPlayer
@@ -1177,10 +1577,43 @@ function triggerScavengerIfOwned(
   }
 }
 
+function triggerInsuranceIfOwned(
+  state: ServerGameState,
+  player: ServerPlayer
+): void {
+  const ins = getEffectivePowerUpCount(state, player, 'INSURANCE');
+  if (ins <= 0) return;
+  for (let i = 0; i < ins; i++) {
+    state.drawPile.push({ id: nextUid(state, 'c_ins'), type: 'DEFUSE' });
+  }
+  shuffleArray(state.drawPile, state.rng);
+  emitPowerUpTrigger(state, player, 'INSURANCE');
+  addLog(
+    state,
+    `INSURANCE SHUFFLED ${ins} FRESH DEFUSE CARD(S) INTO DRAW PILE!`,
+    'booster'
+  );
+}
+
+function triggerBlastShieldIfOwned(
+  state: ServerGameState,
+  player: ServerPlayer
+): void {
+  const bs = getEffectivePowerUpCount(state, player, 'BLAST_SHIELD');
+  if (bs <= 0) return;
+  for (let i = 0; i < bs; i++) drawTopCard(state, player);
+  emitPowerUpTrigger(state, player, 'BLAST_SHIELD', `SHIELD +${bs}!`);
+  addLog(
+    state,
+    `BLAST SHIELD DREW ${bs} CARD(S) FOR ${player.name}!`,
+    'booster'
+  );
+}
+
 /**
  * REACTION_PHASE:
- * Strictly NEVER restricted by `player.blocked`!
- * Blocked players can freely play DEFUSE, MIRROR, DISABLE, or counter-BOMB.
+ * Uses getRootThreat(actionStack) so Mirrored BOMBs can ALWAYS be answered with DEFUSE, MIRROR, or BOMB!
+ * Strictly NEVER restricted by player.blocked!
  */
 export function reactCard(
   state: ServerGameState,
@@ -1200,9 +1633,88 @@ export function reactCard(
   }
   const card = player.hand[cardIdx];
   const top = state.actionStack[state.actionStack.length - 1];
-  const base = getUnderlyingUncancelledBase(state.actionStack);
+  const root = getRootThreat(state.actionStack);
 
-  // Case 1: Top of stack is BOMB
+  // Case 1: Top of stack is TIME_BOMB (counterable ONLY by DEFUSE, BOMB, or TIME_BOMB — never MIRROR or DISABLE)
+  if (top.card.type === 'TIME_BOMB') {
+    if (top.targetId !== playerId) {
+      return { ok: false, error: 'ONLY THE TIME BOMB TARGET CAN REACT' };
+    }
+    if (card.type === 'MIRROR') {
+      return { ok: false, error: 'CANNOT MIRROR A TIME BOMB' };
+    }
+    if (card.type === 'DISABLE') {
+      return { ok: false, error: 'CANNOT DISABLE A TIME BOMB' };
+    }
+    if (card.type === 'DEFUSE' || card.type === 'BOMB') {
+      player.hand.splice(cardIdx, 1);
+      for (const entry of state.actionStack) state.discardPile.push(entry.card);
+      state.discardPile.push(card);
+      state.actionStack = [];
+      state.reactionDeadline = null;
+      state.reactionEligiblePlayerIds = [];
+      state.reactionAcceptedIds = [];
+      addLog(
+        state,
+        `${player.name} DESTROYED THE INCOMING TIME BOMB WITH ${card.type}!`,
+        'defense'
+      );
+      if (card.type === 'DEFUSE') {
+        triggerScavengerIfOwned(state, player);
+        triggerInsuranceIfOwned(state, player);
+      } else {
+        triggerBlastShieldIfOwned(state, player);
+      }
+      triggerSecondWindIfOwned(state, player);
+      afterStackResolved(state);
+      return { ok: true };
+    }
+    if (card.type === 'TIME_BOMB') {
+      // Transfers a fresh Time Bomb to next alive player in turnDirection!
+      player.hand.splice(cardIdx, 1);
+      for (const entry of state.actionStack) state.discardPile.push(entry.card);
+      state.actionStack = [];
+      const nextTargetId = getNextAlivePlayerId(state, playerId);
+      triggerSecondWindIfOwned(state, player);
+      triggerVolatileCoreForAll(state);
+      if (!nextTargetId) {
+        state.discardPile.push(card);
+        afterStackResolved(state);
+        return { ok: true };
+      }
+      const nextPlayer = getPlayer(state, nextTargetId);
+      addLog(
+        state,
+        `${player.name} COUNTERED WITH TIME BOMB — PASSED FRESH TIME BOMB TO ${nextPlayer?.name}!`,
+        'danger'
+      );
+      let customDur: number | undefined;
+      if (hasPowerUp(state, player, 'SHORT_FUSE')) {
+        customDur =
+          Math.max(2, Math.floor(state.settings.reactionTimerSec / 2)) * 1000;
+        emitPowerUpTrigger(state, player, 'SHORT_FUSE');
+      }
+      pushToStackAndOpenReaction(
+        state,
+        {
+          id: nextUid(state, 'stk'),
+          card,
+          actorId: playerId,
+          targetId: nextTargetId,
+          source: 'PLAY',
+          isGlobal: false,
+        },
+        customDur
+      );
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error: 'ONLY DEFUSE, BOMB, OR TIME BOMB CAN COUNTER TIME BOMB',
+    };
+  }
+
+  // Case 2: Top of stack is BOMB
   if (top.card.type === 'BOMB') {
     if (top.targetId !== playerId) {
       return { ok: false, error: 'ONLY THE BOMB TARGET CAN REACT' };
@@ -1212,10 +1724,7 @@ export function reactCard(
     }
     if (card.type === 'DEFUSE') {
       player.hand.splice(cardIdx, 1);
-      // Neutralizes the Bomb threat: ALL cards in actionStack + DEFUSE move to discardPile!
-      for (const entry of state.actionStack) {
-        state.discardPile.push(entry.card);
-      }
+      for (const entry of state.actionStack) state.discardPile.push(entry.card);
       state.discardPile.push(card);
       state.actionStack = [];
       state.reactionDeadline = null;
@@ -1228,22 +1737,24 @@ export function reactCard(
       );
       state.callbacks.onBanner?.(`${player.name} DEFUSED THE BOMB`, 'defense');
       triggerScavengerIfOwned(state, player);
+      triggerInsuranceIfOwned(state, player);
       triggerSecondWindIfOwned(state, player);
       afterStackResolved(state);
       return { ok: true };
     }
     if (card.type === 'MIRROR') {
-      if (top.source !== 'PLAY') {
+      const attacker = getPlayer(state, top.actorId);
+      if (hasPowerUp(state, attacker, 'DEMOLITIONIST')) {
+        if (attacker) emitPowerUpTrigger(state, attacker, 'DEMOLITIONIST');
         return {
           ok: false,
-          error: 'CANNOT MIRROR A DRAWN BOMB (USE DEFUSE OR BOMB)',
+          error: 'DEMOLITIONIST: THIS BOMB CANNOT BE MIRRORED (USE DEFUSE OR BOMB)',
         };
       }
       player.hand.splice(cardIdx, 1);
-      const sender = getPlayer(state, top.actorId);
       addLog(
         state,
-        `${player.name} MIRRORED THE BOMB BACK AT ${sender?.name}!`,
+        `${player.name} MIRRORED THE BOMB BACK AT ${attacker?.name}!`,
         'defense'
       );
       triggerSecondWindIfOwned(state, player);
@@ -1260,14 +1771,7 @@ export function reactCard(
     }
     if (card.type === 'BOMB') {
       player.hand.splice(cardIdx, 1);
-      const counterTargetId =
-        top.source === 'PLAY'
-          ? top.actorId
-          : getNextAlivePlayerId(state, playerId);
-      if (!counterTargetId) {
-        player.hand.push(card);
-        return { ok: false, error: 'NO TARGET FOR COUNTER BOMB' };
-      }
+      const counterTargetId = top.actorId;
       const targetPlayer = getPlayer(state, counterTargetId);
       addLog(
         state,
@@ -1278,14 +1782,13 @@ export function reactCard(
         `BOMB CLASH! ${targetPlayer?.name} TARGETED!`,
         'danger'
       );
+      triggerBlastShieldIfOwned(state, player);
       triggerSecondWindIfOwned(state, player);
+      triggerVolatileCoreForAll(state);
       let customDur: number | undefined;
       if (hasPowerUp(state, player, 'SHORT_FUSE')) {
-        const halfSec = Math.max(
-          2,
-          Math.floor(state.settings.reactionTimerSec / 2)
-        );
-        customDur = halfSec * 1000;
+        customDur =
+          Math.max(2, Math.floor(state.settings.reactionTimerSec / 2)) * 1000;
         emitPowerUpTrigger(state, player, 'SHORT_FUSE');
       }
       state.actionStack.push({
@@ -1301,18 +1804,16 @@ export function reactCard(
     }
     return {
       ok: false,
-      error: 'ONLY DEFUSE, MIRROR (INCOMING), OR BOMB CAN COUNTER A BOMB',
+      error: 'ONLY DEFUSE, MIRROR, OR BOMB CAN COUNTER A BOMB',
     };
   }
 
-  // Case 2: Top of stack is MIRROR
+  // Case 3: Top of stack is MIRROR (with getRootThreat Mirrored-Bomb support!)
   if (top.card.type === 'MIRROR') {
-    if (base && base.card.type === 'BOMB' && top.targetId === playerId) {
+    if (root && root.card.type === 'BOMB' && top.targetId === playerId) {
       if (card.type === 'DEFUSE') {
         player.hand.splice(cardIdx, 1);
-        for (const entry of state.actionStack) {
-          state.discardPile.push(entry.card);
-        }
+        for (const entry of state.actionStack) state.discardPile.push(entry.card);
         state.discardPile.push(card);
         state.actionStack = [];
         state.reactionDeadline = null;
@@ -1320,23 +1821,37 @@ export function reactCard(
         state.reactionAcceptedIds = [];
         addLog(
           state,
-          `${player.name} DEFUSED THE DEFLECTED BOMB! ALL STACK CARDS DISCARDED.`,
+          `${player.name} DEFUSED THE MIRRORED BOMB! ALL STACK CARDS DISCARDED.`,
           'defense'
         );
         triggerScavengerIfOwned(state, player);
+        triggerInsuranceIfOwned(state, player);
         triggerSecondWindIfOwned(state, player);
         afterStackResolved(state);
         return { ok: true };
       }
       if (card.type === 'BOMB') {
+        // Bombing a Mirrored Bomb: pushes a new BOMB counter back at top.actorId!
         player.hand.splice(cardIdx, 1);
         const targetPlayer = getPlayer(state, top.actorId);
         addLog(
           state,
-          `${player.name} COUNTERED WITH A BOMB AT ${targetPlayer?.name}!`,
+          `${player.name} BOMBED THE MIRRORED BOMB BACK AT ${targetPlayer?.name}!`,
           'danger'
         );
+        state.callbacks.onBanner?.(
+          `BOMB DUEL! ${targetPlayer?.name} TARGETED!`,
+          'danger'
+        );
+        triggerBlastShieldIfOwned(state, player);
         triggerSecondWindIfOwned(state, player);
+        triggerVolatileCoreForAll(state);
+        let customDur: number | undefined;
+        if (hasPowerUp(state, player, 'SHORT_FUSE')) {
+          customDur =
+            Math.max(2, Math.floor(state.settings.reactionTimerSec / 2)) * 1000;
+          emitPowerUpTrigger(state, player, 'SHORT_FUSE');
+        }
         state.actionStack.push({
           id: nextUid(state, 'stk'),
           card,
@@ -1345,7 +1860,7 @@ export function reactCard(
           source: 'PLAY',
           isGlobal: false,
         });
-        openReactionWindow(state, [top.actorId]);
+        openReactionWindow(state, [top.actorId], customDur);
         return { ok: true };
       }
     }
@@ -1361,7 +1876,7 @@ export function reactCard(
         `${player.name} CHAINED MIRROR BACK AT ${backTarget?.name}!`,
         'defense'
       );
-      if (base && base.card.type === 'BOMB') {
+      if (root && root.card.type === 'BOMB') {
         triggerSecondWindIfOwned(state, player);
       }
       state.actionStack.push({
@@ -1400,10 +1915,16 @@ export function reactCard(
       openReactionWindow(state, [top.actorId]);
       return { ok: true };
     }
-    return { ok: false, error: 'PLAY MIRROR OR DISABLE TO COUNTER MIRROR' };
+    return {
+      ok: false,
+      error:
+        root?.card.type === 'BOMB'
+          ? 'PLAY DEFUSE, MIRROR, OR BOMB AGAINST A MIRRORED BOMB'
+          : 'PLAY MIRROR OR DISABLE TO COUNTER MIRROR',
+    };
   }
 
-  // Case 3: Top of stack is DISABLE
+  // Case 4: Top of stack is DISABLE
   if (top.card.type === 'DISABLE') {
     if (card.type !== 'DISABLE') {
       return { ok: false, error: 'ONLY DISABLE CAN COUNTER DISABLE' };
@@ -1414,10 +1935,7 @@ export function reactCard(
     const disableOwner = getPlayer(state, top.actorId);
     if (hasPowerUp(state, disableOwner, 'SILENCER')) {
       if (disableOwner) emitPowerUpTrigger(state, disableOwner, 'SILENCER');
-      return {
-        ok: false,
-        error: 'SILENCER: THIS DISABLE CANNOT BE COUNTERED',
-      };
+      return { ok: false, error: 'SILENCER: THIS DISABLE CANNOT BE COUNTERED' };
     }
     player.hand.splice(cardIdx, 1);
     addLog(state, `${player.name} COUNTER-DISABLED!`, 'defense');
@@ -1433,7 +1951,7 @@ export function reactCard(
     return { ok: true };
   }
 
-  // Case 4: Global cards (RESET, UNIVERSAL_DRAW, SUPPLY_DROP)
+  // Case 5: Global cards (RESET, UNIVERSAL_DRAW, SUPPLY_DROP)
   if (top.isGlobal) {
     if (card.type === 'MIRROR') {
       return { ok: false, error: 'CANNOT MIRROR GLOBAL CARDS' };
@@ -1462,7 +1980,7 @@ export function reactCard(
     return { ok: false, error: 'ONLY DISABLE CAN COUNTER GLOBAL CARDS' };
   }
 
-  // Case 5: Targeted aggressive cards (SKIP, BLOCK, GRAB, DONATION, REVEAL, POWER_SIPHON)
+  // Case 6: Targeted aggressive cards (SKIP, BLOCK, GRAB, DONATION, BURN, REVEAL, POWER_SIPHON)
   if (top.targetId) {
     if (card.type === 'MIRROR') {
       if (top.targetId !== playerId) {
@@ -1510,7 +2028,7 @@ export function reactCard(
     return { ok: false, error: 'PLAY MIRROR OR DISABLE TO COUNTER' };
   }
 
-  // Case 6: Non-targeted utility/draw/booster cards
+  // Case 7: Non-targeted utility/draw/booster cards
   if (card.type === 'MIRROR') {
     return { ok: false, error: 'CANNOT MIRROR NON-TARGETED CARDS' };
   }
@@ -1573,14 +2091,12 @@ export function resolveActionStack(state: ServerGameState): void {
   state.reactionEligiblePlayerIds = [];
   state.reactionAcceptedIds = [];
 
-  // LIFO Disable cancellations
   for (let i = stack.length - 1; i >= 1; i--) {
     if (!stack[i].cancelled && stack[i].card.type === 'DISABLE') {
       stack[i - 1].cancelled = true;
     }
   }
 
-  // Discard all DISABLE cards and trigger SILENCER for uncancelled DISABLEs
   for (const entry of stack) {
     if (entry.card.type === 'DISABLE') {
       state.discardPile.push(entry.card);
@@ -1588,9 +2104,7 @@ export function resolveActionStack(state: ServerGameState): void {
         const owner = getPlayer(state, entry.actorId);
         const silencerCount = getEffectivePowerUpCount(state, owner, 'SILENCER');
         if (owner && owner.alive && silencerCount > 0) {
-          for (let k = 0; k < silencerCount; k++) {
-            drawTopCard(state, owner);
-          }
+          for (let k = 0; k < silencerCount; k++) drawTopCard(state, owner);
           emitPowerUpTrigger(state, owner, 'SILENCER');
           addLog(
             state,
@@ -1600,6 +2114,32 @@ export function resolveActionStack(state: ServerGameState): void {
         }
       }
     }
+  }
+
+  // Check for TIME_BOMB attachment
+  const topNonDisable = [...stack]
+    .reverse()
+    .find((e) => !e.cancelled && e.card.type !== 'DISABLE');
+
+  if (topNonDisable && topNonDisable.card.type === 'TIME_BOMB') {
+    const target = getPlayer(state, topNonDisable.targetId);
+    for (const entry of stack) {
+      if (entry.id !== topNonDisable.id && entry.card.type !== 'DISABLE') {
+        state.discardPile.push(entry.card);
+      }
+    }
+    if (target && target.alive) {
+      attachOrAdvanceTimeBomb(
+        state,
+        target,
+        topNonDisable.actorId,
+        topNonDisable.card
+      );
+    } else {
+      state.discardPile.push(topNonDisable.card);
+    }
+    afterStackResolved(state);
+    return;
   }
 
   // Check for BOMB resolution
@@ -1621,14 +2161,48 @@ export function resolveActionStack(state: ServerGameState): void {
     const lastBomb = stack[lastBombIdx];
     const victimId =
       mirrorCount % 2 === 1 ? lastBomb.actorId : lastBomb.targetId;
+    const killerId =
+      mirrorCount % 2 === 1 ? lastBomb.targetId : lastBomb.actorId;
     const victim = getPlayer(state, victimId);
 
-    // Check BLAST_VEST before eliminating!
+    // MINIMALIST 1-use free MIRROR shield (reflects incoming Bomb back!)
+    if (
+      victim &&
+      victim.alive &&
+      victim.minimalistShield &&
+      killerId &&
+      killerId !== victim.id
+    ) {
+      const attacker = getPlayer(state, killerId);
+      if (!hasPowerUp(state, attacker, 'DEMOLITIONIST')) {
+        victim.minimalistShield = false;
+        emitPowerUpTrigger(state, victim, 'MINIMALIST', 'SHIELD MIRROR!');
+        addLog(
+          state,
+          `${victim.name}'S MINIMALIST SHIELD DEFLECTED THE BOMB BACK AT ${attacker?.name}!`,
+          'booster'
+        );
+        state.actionStack.push(
+          ...stack.filter((e) => e.card.type !== 'DISABLE'),
+          {
+            id: nextUid(state, 'stk'),
+            card: { id: nextUid(state, 'c_min'), type: 'MIRROR' },
+            actorId: victim.id,
+            targetId: killerId,
+            source: 'PLAY',
+            isGlobal: false,
+          }
+        );
+        openReactionWindow(state, [killerId]);
+        return;
+      }
+    }
+
+    // BLAST_VEST before eliminating!
     if (victim && victim.alive && consumeOneUsePowerUp(state, victim, 'BLAST_VEST')) {
       for (const entry of stack) {
         if (entry.card.type === 'DISABLE') continue;
         if (entry.id === lastBomb.id) {
-          // Shuffle that BOMB back into drawPile!
           state.drawPile.push(entry.card);
           shuffleArray(state.drawPile, state.rng);
         } else {
@@ -1645,18 +2219,13 @@ export function resolveActionStack(state: ServerGameState): void {
       return;
     }
 
-    // Discard all non-DISABLE stack cards
     for (const entry of stack) {
-      if (entry.card.type !== 'DISABLE') {
-        state.discardPile.push(entry.card);
-      }
+      if (entry.card.type !== 'DISABLE') state.discardPile.push(entry.card);
     }
 
     if (victim && victim.alive) {
-      eliminatePlayer(state, victim);
-      if (checkWinCondition(state)) {
-        return;
-      }
+      eliminatePlayer(state, victim, killerId ?? undefined);
+      if (checkWinCondition(state)) return;
       if (getActivePlayerId(state) === victim.id) {
         state.pendingEndTurn = true;
       }
@@ -1671,9 +2240,7 @@ export function resolveActionStack(state: ServerGameState): void {
   for (let i = 1; i < stack.length; i++) {
     if (stack[i].card.type === 'MIRROR') {
       state.discardPile.push(stack[i].card);
-      if (!stack[i].cancelled) {
-        mirrorCount++;
-      }
+      if (!stack[i].cancelled) mirrorCount++;
     } else if (stack[i].card.type !== 'DISABLE') {
       state.discardPile.push(stack[i].card);
     }
@@ -1681,18 +2248,30 @@ export function resolveActionStack(state: ServerGameState): void {
 
   if (base.cancelled) {
     state.discardPile.push(base.card);
-    addLog(
-      state,
-      `${CARD_METADATA[base.card.type].label} WAS CANCELLED!`,
-      'defense'
-    );
+    addLog(state, `${CARD_METADATA[base.card.type].label} WAS CANCELLED!`, 'defense');
     afterStackResolved(state);
     return;
   }
 
-  const swapped = mirrorCount % 2 === 1 && base.targetId !== null;
-  const effectiveActorId = swapped ? (base.targetId as string) : base.actorId;
-  const effectiveTargetId = swapped ? base.actorId : base.targetId;
+  let swapped = mirrorCount % 2 === 1 && base.targetId !== null;
+  let effectiveActorId = swapped ? (base.targetId as string) : base.actorId;
+  let effectiveTargetId = swapped ? base.actorId : base.targetId;
+
+  // MINIMALIST 1-use free MIRROR shield on targeted aggressive cards
+  const effTarget = getPlayer(state, effectiveTargetId);
+  if (
+    effTarget &&
+    effTarget.alive &&
+    effTarget.minimalistShield &&
+    effectiveActorId !== effTarget.id
+  ) {
+    effTarget.minimalistShield = false;
+    emitPowerUpTrigger(state, effTarget, 'MINIMALIST', 'SHIELD MIRROR!');
+    const prevActor = effectiveActorId;
+    effectiveActorId = effTarget.id;
+    effectiveTargetId = prevActor;
+    swapped = !swapped;
+  }
 
   executeCardEffect(
     state,
@@ -1704,12 +2283,21 @@ export function resolveActionStack(state: ServerGameState): void {
   );
 }
 
-function eliminatePlayer(state: ServerGameState, victim: ServerPlayer): void {
+function eliminatePlayer(
+  state: ServerGameState,
+  victim: ServerPlayer,
+  killerId?: string
+): void {
   victim.alive = false;
   victim.blocked = false;
   victim.skipDraw = false;
+  victim.smokeScreened = false;
+  victim.minimalistShield = false;
+  if (victim.attachedTimeBomb) {
+    state.discardPile.push(victim.attachedTimeBomb.card);
+    victim.attachedTimeBomb = null;
+  }
 
-  // Permanently exile all Power-Ups held by eliminated player
   if (victim.powerUps.length > 0) {
     state.exiledPowerUps.push(...victim.powerUps);
     addLog(
@@ -1720,7 +2308,31 @@ function eliminatePlayer(state: ServerGameState, victim: ServerPlayer): void {
     victim.powerUps = [];
   }
 
-  // VAMPIRE_DECK: other alive players salvage 1 random card (including BOMB) from victim's hand or discardPile
+  // BOUNTY_HUNTER: killer salvages up to 2 random cards (3 with MIMIC) from victim's hand
+  if (isChaosMode(state) && killerId && killerId !== victim.id) {
+    const killer = getPlayer(state, killerId);
+    const bh = getEffectivePowerUpCount(state, killer, 'BOUNTY_HUNTER');
+    if (killer && killer.alive && bh > 0) {
+      const cap = bh >= 2 ? 3 : 2;
+      let taken = 0;
+      for (let i = 0; i < cap && victim.hand.length > 0; i++) {
+        const pickIdx = Math.floor(state.rng() * victim.hand.length);
+        const [c] = victim.hand.splice(pickIdx, 1);
+        killer.hand.push(c);
+        taken++;
+      }
+      if (taken > 0) {
+        emitPowerUpTrigger(state, killer, 'BOUNTY_HUNTER', `BOUNTY +${taken}!`);
+        addLog(
+          state,
+          `BOUNTY HUNTER SALVAGED ${taken} CARD(S) FOR ${killer.name}!`,
+          'booster'
+        );
+      }
+    }
+  }
+
+  // VAMPIRE_DECK: other alive players salvage 1 random card from victim's hand or discardPile
   if (isChaosMode(state)) {
     for (const other of getAlivePlayers(state)) {
       if (other.id === victim.id) continue;
@@ -1748,9 +2360,11 @@ function eliminatePlayer(state: ServerGameState, victim: ServerPlayer): void {
     }
   }
 
-  // Remove victim's remaining queued draws and packs, and clear any stale pendingChoice/reaction
   state.drawQueue = state.drawQueue.filter((q) => q.playerId !== victim.id);
   state.packQueue = state.packQueue.filter((q) => q.playerId !== victim.id);
+  state.bombQueue = state.bombQueue.filter(
+    (b) => b.targetId !== victim.id && b.actorId !== victim.id
+  );
   if (state.pendingChoice?.actorId === victim.id) {
     state.pendingChoice = null;
   }
@@ -1758,7 +2372,7 @@ function eliminatePlayer(state: ServerGameState, victim: ServerPlayer): void {
     (id) => id !== victim.id
   );
 
-  addLog(state, `${victim.name} WAS ELIMINATED BY A BOMB!`, 'danger');
+  addLog(state, `${victim.name} WAS ELIMINATED!`, 'danger');
   state.callbacks.onBanner?.(`${victim.name} ELIMINATED!`, 'danger');
 }
 
@@ -1767,11 +2381,9 @@ function drawBoosterOptions(
   packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE'
 ): PowerUpId[] {
   if (state.powerUpPile.length === 0) return [];
-
   if (packType === 'MEGA_PACK') {
     const desired = Math.min(5, state.powerUpPile.length);
     const chosen: PowerUpId[] = [];
-    // Prioritize at least 2 RARE Power-Ups if available
     const rareIndices: number[] = [];
     for (let i = 0; i < state.powerUpPile.length; i++) {
       if (POWER_UP_METADATA[state.powerUpPile[i]].rarity === 'RARE') {
@@ -1780,7 +2392,6 @@ function drawBoosterOptions(
     }
     shuffleArray(rareIndices, state.rng);
     const pickedRares = rareIndices.slice(0, Math.min(2, rareIndices.length));
-    // Splice from highest index down to avoid index shift
     pickedRares.sort((a, b) => b - a);
     for (const rIdx of pickedRares) {
       const [id] = state.powerUpPile.splice(rIdx, 1);
@@ -1791,7 +2402,6 @@ function drawBoosterOptions(
     }
     return shuffleArray(chosen, state.rng);
   }
-
   const desired = Math.min(3, state.powerUpPile.length);
   const chosen: PowerUpId[] = [];
   for (let i = 0; i < desired; i++) {
@@ -1811,7 +2421,6 @@ function openPackForPlayer(
     if (sourceCard) state.discardPile.push(sourceCard);
     return false;
   }
-
   if (state.powerUpPile.length === 0) {
     if (sourceCard) state.discardPile.push(sourceCard);
     drawTopCard(state, player);
@@ -1820,7 +2429,6 @@ function openPackForPlayer(
     state.callbacks.onBanner?.(msg, 'booster');
     return false;
   }
-
   const options = drawBoosterOptions(state, packType);
   state.phase = 'PENDING_CHOICE';
   state.pendingChoice = {
@@ -1839,28 +2447,75 @@ function processPackQueue(state: ServerGameState): boolean {
     const next = state.packQueue.shift()!;
     const player = getPlayer(state, next.playerId);
     if (!player || !player.alive) continue;
-    const opened = openPackForPlayer(state, next.playerId, next.packType);
-    if (opened) return true;
+    if (openPackForPlayer(state, next.playerId, next.packType)) return true;
   }
   return false;
 }
 
-
-function applySkipOrBlockTargets(
+function applyBurnToPlayer(
   state: ServerGameState,
-  kind: 'SKIP' | 'BLOCK',
+  attacker: ServerPlayer | undefined,
+  victim: ServerPlayer,
+  count: number
+): void {
+  if (!victim.alive || victim.hand.length === 0) return;
+  let burned = 0;
+  for (let i = 0; i < count && victim.hand.length > 0; i++) {
+    let candidates = victim.hand.map((c, idx) => ({ c, idx }));
+    if (hasPowerUp(state, victim, 'KEVLAR_POCKET')) {
+      const safe = candidates.filter(
+        (x) =>
+          x.c.type !== 'DEFUSE' &&
+          x.c.type !== 'BOMB' &&
+          x.c.type !== 'TIME_BOMB'
+      );
+      if (safe.length === 0) {
+        emitPowerUpTrigger(state, victim, 'KEVLAR_POCKET');
+        addLog(
+          state,
+          `${victim.name}'S KEVLAR POCKET PROTECTED ALL WEAPONS/DEFUSES FROM BURN!`,
+          'booster'
+        );
+        break;
+      }
+      candidates = safe;
+    }
+    const pick = candidates[Math.floor(state.rng() * candidates.length)];
+    const [discarded] = victim.hand.splice(pick.idx, 1);
+    state.discardPile.push(discarded);
+    burned++;
+  }
+  if (burned > 0) {
+    addLog(
+      state,
+      `${victim.name} BURNED ${burned} RANDOM CARD(S) TO DISCARD!`,
+      'action'
+    );
+  }
+  if (attacker && attacker.alive && hasPowerUp(state, victim, 'POCKET_SAND')) {
+    attacker.blocked = true;
+    emitPowerUpTrigger(state, victim, 'POCKET_SAND');
+    addLog(
+      state,
+      `${victim.name}'S POCKET SAND BLOCKED ${attacker.name}!`,
+      'booster'
+    );
+  }
+}
+
+function applyTargetedDebuff(
+  state: ServerGameState,
+  kind: 'SKIP' | 'BLOCK' | 'BURN',
   actor: ServerPlayer | undefined,
   primaryTarget: ServerPlayer | undefined
 ): void {
   if (!primaryTarget || !primaryTarget.alive) return;
 
-  // Determine target list (CHAIN_REACTION expands to 2 or 3 targets when >= 3 alive)
   const targets: ServerPlayer[] = [primaryTarget];
   const aliveCount = getAlivePlayers(state).length;
   const chainCount = getEffectivePowerUpCount(state, actor, 'CHAIN_REACTION');
   if (actor && chainCount > 0 && aliveCount >= 3) {
-    const extraCount = chainCount; // +1 for CHAIN_REACTION, +2 with MIMIC
-    const nextIds = getNextNAlivePlayerIds(state, primaryTarget.id, extraCount);
+    const nextIds = getNextNAlivePlayerIds(state, primaryTarget.id, chainCount);
     for (const nid of nextIds) {
       if (nid === actor.id) continue;
       const p = getPlayer(state, nid);
@@ -1868,28 +2523,24 @@ function applySkipOrBlockTargets(
         targets.push(p);
       }
     }
-    if (targets.length > 1) {
-      emitPowerUpTrigger(state, actor, 'CHAIN_REACTION');
-    }
+    if (targets.length > 1) emitPowerUpTrigger(state, actor, 'CHAIN_REACTION');
+  }
+
+  let burnCount = 1;
+  if (kind === 'BURN' && consumeOneUsePowerUp(state, actor, 'GLASS_CANNON')) {
+    burnCount = 2;
   }
 
   for (const t of targets) {
-    // AUTO_DEFLECTOR reflects SKIP/BLOCK back to actor!
     if (actor && actor.alive && consumeOneUsePowerUp(state, t, 'AUTO_DEFLECTOR')) {
       if (kind === 'SKIP') {
         actor.skipDraw = true;
-        addLog(
-          state,
-          `${t.name}'S AUTO DEFLECTOR BOUNCED SKIP BACK TO ${actor.name}!`,
-          'booster'
-        );
-      } else {
+        addLog(state, `${t.name}'S AUTO DEFLECTOR BOUNCED SKIP BACK TO ${actor.name}!`, 'booster');
+      } else if (kind === 'BLOCK') {
         actor.blocked = true;
-        addLog(
-          state,
-          `${t.name}'S AUTO DEFLECTOR BOUNCED BLOCK BACK TO ${actor.name}!`,
-          'booster'
-        );
+        addLog(state, `${t.name}'S AUTO DEFLECTOR BOUNCED BLOCK BACK TO ${actor.name}!`, 'booster');
+      } else {
+        applyBurnToPlayer(state, t, actor, burnCount);
       }
       continue;
     }
@@ -1897,9 +2548,44 @@ function applySkipOrBlockTargets(
     if (kind === 'SKIP') {
       t.skipDraw = true;
       addLog(state, `${t.name} IS MARKED SKIP DRAW`, 'action');
-    } else {
+    } else if (kind === 'BLOCK') {
       t.blocked = true;
       addLog(state, `${t.name} IS BLOCKED FOR THEIR NEXT TURN`, 'action');
+      // SABOTEUR: also shuffle 1 random card (2 with MIMIC) from target's hand into drawPile!
+      const sab = getEffectivePowerUpCount(state, actor, 'SABOTEUR');
+      if (actor && sab > 0 && t.hand.length > 0) {
+        let moved = 0;
+        for (let i = 0; i < sab && t.hand.length > 0; i++) {
+          const idx = Math.floor(state.rng() * t.hand.length);
+          const [c] = t.hand.splice(idx, 1);
+          state.drawPile.push(c);
+          moved++;
+        }
+        if (moved > 0) {
+          shuffleArray(state.drawPile, state.rng);
+          emitPowerUpTrigger(state, actor, 'SABOTEUR');
+          addLog(
+            state,
+            `SABOTEUR SHUFFLED ${moved} CARD(S) FROM ${t.name} INTO DRAW PILE!`,
+            'booster'
+          );
+        }
+      }
+    } else {
+      applyBurnToPlayer(state, actor, t, burnCount);
+    }
+  }
+
+  // SKIP caster passives: SMOKE_SCREEN & HASTE_BOOTS
+  if (kind === 'SKIP' && actor && actor.alive) {
+    if (hasPowerUp(state, actor, 'SMOKE_SCREEN')) {
+      actor.smokeScreened = true;
+      emitPowerUpTrigger(state, actor, 'SMOKE_SCREEN');
+    }
+    const haste = getEffectivePowerUpCount(state, actor, 'HASTE_BOOTS');
+    if (haste > 0) {
+      for (let i = 0; i < haste; i++) drawTopCard(state, actor);
+      emitPowerUpTrigger(state, actor, 'HASTE_BOOTS', `HASTE +${haste}!`);
     }
   }
 }
@@ -1918,14 +2604,21 @@ function executeCardEffect(
   switch (card.type) {
     case 'SKIP': {
       state.discardPile.push(card);
-      applySkipOrBlockTargets(state, 'SKIP', actor, target);
+      applyTargetedDebuff(state, 'SKIP', actor, target);
       afterStackResolved(state);
       return;
     }
 
     case 'BLOCK': {
       state.discardPile.push(card);
-      applySkipOrBlockTargets(state, 'BLOCK', actor, target);
+      applyTargetedDebuff(state, 'BLOCK', actor, target);
+      afterStackResolved(state);
+      return;
+    }
+
+    case 'BURN': {
+      state.discardPile.push(card);
+      applyTargetedDebuff(state, 'BURN', actor, target);
       afterStackResolved(state);
       return;
     }
@@ -1982,23 +2675,16 @@ function executeCardEffect(
       if (actor && target && target.alive) {
         if (hasPowerUp(state, target, 'KEVLAR_POCKET')) {
           emitPowerUpTrigger(state, target, 'KEVLAR_POCKET');
-          addLog(
-            state,
-            `${target.name}'S KEVLAR POCKET BLOCKED REVEAL!`,
-            'booster'
-          );
+          addLog(state, `${target.name}'S KEVLAR POCKET BLOCKED REVEAL!`, 'booster');
+        } else if (target.smokeScreened) {
+          emitPowerUpTrigger(state, target, 'SMOKE_SCREEN');
+          addLog(state, `${target.name}'S SMOKE SCREEN BLOCKED REVEAL!`, 'booster');
         } else {
-          if (!state.revealedHands[actorId]) {
-            state.revealedHands[actorId] = [];
-          }
+          if (!state.revealedHands[actorId]) state.revealedHands[actorId] = [];
           if (!state.revealedHands[actorId].includes(target.id)) {
             state.revealedHands[actorId].push(target.id);
           }
-          addLog(
-            state,
-            `${actor.name} REVEALED ${target.name}'S HAND UNTIL END OF TURN`,
-            'info'
-          );
+          addLog(state, `${actor.name} REVEALED ${target.name}'S HAND UNTIL END OF TURN`, 'info');
         }
       }
       afterStackResolved(state);
@@ -2009,18 +2695,15 @@ function executeCardEffect(
       state.discardPile.push(card);
       shuffleArray(state.drawPile, state.rng);
       addLog(state, `${actor?.name} SHUFFLED THE DRAW PILE`, 'info');
-      // BOMB_MAGNET: move 1 BOMB (if any) to index 0 (very TOP of drawPile) so caster draws it next!
-      if (
-        actor &&
-        hasPowerUp(state, actor, 'BOMB_MAGNET') &&
-        state.drawPile.length >= 1
-      ) {
-        const bombIdx = state.drawPile.findIndex((c) => c.type === 'BOMB');
-        if (bombIdx !== -1) {
-          const [bombCard] = state.drawPile.splice(bombIdx, 1);
-          state.drawPile.unshift(bombCard);
+      // BOMB_MAGNET: move 1 BOMB (or TIME_BOMB if no BOMB) to index 0!
+      if (actor && hasPowerUp(state, actor, 'BOMB_MAGNET') && state.drawPile.length >= 1) {
+        let idx = state.drawPile.findIndex((c) => c.type === 'BOMB');
+        if (idx === -1) idx = state.drawPile.findIndex((c) => c.type === 'TIME_BOMB');
+        if (idx !== -1) {
+          const [pulled] = state.drawPile.splice(idx, 1);
+          state.drawPile.unshift(pulled);
           emitPowerUpTrigger(state, actor, 'BOMB_MAGNET');
-          addLog(state, `BOMB MAGNET PULLED A BOMB TO TOP OF DECK!`, 'booster');
+          addLog(state, `BOMB MAGNET PULLED ${pulled.type} TO TOP OF DECK!`, 'booster');
         }
       }
       afterStackResolved(state);
@@ -2034,44 +2717,64 @@ function executeCardEffect(
         state.turnDirection === 1 ? 'CLOCKWISE' : 'COUNTER-CLOCKWISE';
       addLog(state, `TURN DIRECTION REVERSED TO ${dirLabel}`, 'action');
       state.callbacks.onBanner?.(`DIRECTION: ${dirLabel}`, 'action');
-      if (actor && hasPowerUp(state, actor, 'REVERSE_ENGINE')) {
-        const bonusDraws = getEffectivePowerUpCount(state, actor, 'REVERSE_ENGINE');
-        for (let i = 0; i < bonusDraws; i++) {
-          drawTopCard(state, actor);
+
+      if (actor && actor.alive) {
+        const revEng = getEffectivePowerUpCount(state, actor, 'REVERSE_ENGINE');
+        if (revEng > 0) {
+          for (let i = 0; i < revEng; i++) drawTopCard(state, actor);
+          emitPowerUpTrigger(state, actor, 'REVERSE_ENGINE');
         }
-        emitPowerUpTrigger(state, actor, 'REVERSE_ENGINE');
-        addLog(
-          state,
-          `REVERSE ENGINE DREW ${bonusDraws} CARD(S) FOR ${actor.name}!`,
-          'booster'
-        );
+        const haste = getEffectivePowerUpCount(state, actor, 'HASTE_BOOTS');
+        if (haste > 0) {
+          for (let i = 0; i < haste; i++) drawTopCard(state, actor);
+          emitPowerUpTrigger(state, actor, 'HASTE_BOOTS', `HASTE +${haste}!`);
+        }
       }
+
+      // PARADOX: whenever anyone resolves REVERSE, advance enemy TIME_BOMBs by 1 tick & +1 tick to owner's TIME_BOMB
+      if (isChaosMode(state)) {
+        for (const p of getAlivePlayers(state)) {
+          if (!hasPowerUp(state, p, 'PARADOX')) continue;
+          emitPowerUpTrigger(state, p, 'PARADOX');
+          if (p.attachedTimeBomb) {
+            p.attachedTimeBomb.ticksRemaining += 1;
+          }
+          for (const enemy of getAlivePlayers(state)) {
+            if (enemy.id === p.id || !enemy.attachedTimeBomb) continue;
+            enemy.attachedTimeBomb.ticksRemaining -= 1;
+            addLog(
+              state,
+              `PARADOX ADVANCED ${enemy.name}'S TIME BOMB TO ${enemy.attachedTimeBomb.ticksRemaining}!`,
+              'danger'
+            );
+            if (enemy.attachedTimeBomb.ticksRemaining <= 0) {
+              detonateAttachedTimeBomb(state, enemy);
+              if (state.phase === 'GAME_OVER') return;
+            }
+          }
+        }
+      }
+
       afterStackResolved(state);
       return;
     }
 
     case 'SEARCH': {
-      if (state.drawPile.length === 0) {
-        ensureDrawPileAvailable(state);
-      }
+      if (state.drawPile.length === 0) ensureDrawPileAvailable(state);
       if (state.drawPile.length === 0) {
         state.discardPile.push(card);
         addLog(state, 'SEARCH FAILED: NO CARDS IN DECK', 'info');
         afterStackResolved(state);
         return;
       }
-      const sharkBonus =
-        2 * getEffectivePowerUpCount(state, actor, 'CARD_SHARK');
-      if (sharkBonus > 0 && actor) {
-        emitPowerUpTrigger(state, actor, 'CARD_SHARK');
-      }
+      const sharkBonus = 2 * getEffectivePowerUpCount(state, actor, 'CARD_SHARK');
+      if (sharkBonus > 0 && actor) emitPowerUpTrigger(state, actor, 'CARD_SHARK');
       const depth = Math.min(5 + sharkBonus, state.drawPile.length);
-      const topCards = state.drawPile.slice(0, depth);
       state.phase = 'PENDING_CHOICE';
       state.pendingChoice = {
         type: 'SEARCH_PICK',
         actorId,
-        cards: topCards,
+        cards: state.drawPile.slice(0, depth),
         sourceCard: card,
       };
       resetTurnDeadline(state);
@@ -2085,18 +2788,36 @@ function executeCardEffect(
         afterStackResolved(state);
         return;
       }
-      const sharkBonus =
-        2 * getEffectivePowerUpCount(state, actor, 'CARD_SHARK');
-      if (sharkBonus > 0 && actor) {
-        emitPowerUpTrigger(state, actor, 'CARD_SHARK');
-      }
+      const sharkBonus = 2 * getEffectivePowerUpCount(state, actor, 'CARD_SHARK');
+      if (sharkBonus > 0 && actor) emitPowerUpTrigger(state, actor, 'CARD_SHARK');
       const depth = Math.min(5 + sharkBonus, state.discardPile.length);
-      const bottomCards = state.discardPile.slice(0, depth);
       state.phase = 'PENDING_CHOICE';
       state.pendingChoice = {
         type: 'JUNKYARD_PICK',
         actorId,
-        cards: bottomCards,
+        cards: state.discardPile.slice(0, depth),
+        sourceCard: card,
+      };
+      resetTurnDeadline(state);
+      return;
+    }
+
+    case 'SALVAGE': {
+      if (state.discardPile.length === 0) {
+        state.discardPile.push(card);
+        addLog(state, 'SALVAGE FAILED: DISCARD PILE EMPTY', 'info');
+        afterStackResolved(state);
+        return;
+      }
+      const sharkBonus = 2 * getEffectivePowerUpCount(state, actor, 'CARD_SHARK');
+      if (sharkBonus > 0 && actor) emitPowerUpTrigger(state, actor, 'CARD_SHARK');
+      const depth = Math.min(3 + sharkBonus, state.discardPile.length);
+      const topRecent = state.discardPile.slice(-depth).reverse();
+      state.phase = 'PENDING_CHOICE';
+      state.pendingChoice = {
+        type: 'SALVAGE_PICK',
+        actorId,
+        cards: topRecent,
         sourceCard: card,
       };
       resetTurnDeadline(state);
@@ -2108,7 +2829,7 @@ function executeCardEffect(
     case 'TRIPLE_DRAW':
     case 'ULTRA_DRAW': {
       state.discardPile.push(card);
-      const baseCount =
+      let baseCount =
         card.type === 'DRAW'
           ? 1
           : card.type === 'DOUBLE_DRAW'
@@ -2116,19 +2837,17 @@ function executeCardEffect(
           : card.type === 'TRIPLE_DRAW'
           ? 3
           : 4;
+      // ECHO_CHAMBER (1-Use): triggers the draw card TWICE!
+      if (consumeOneUsePowerUp(state, actor, 'ECHO_CHAMBER')) {
+        baseCount *= 2;
+      }
       let totalDraws = baseCount;
-      // QUICK_DRAW (Once/Turn): +1 extra card (+2 with MIMIC)
       if (actor && !actor.quickDrawUsedThisTurn) {
         const qdCount = getEffectivePowerUpCount(state, actor, 'QUICK_DRAW');
         if (qdCount > 0) {
           actor.quickDrawUsedThisTurn = true;
           totalDraws += qdCount;
           emitPowerUpTrigger(state, actor, 'QUICK_DRAW', `+${qdCount} DRAW!`);
-          addLog(
-            state,
-            `QUICK DRAW GRANTED ${actor.name} +${qdCount} EXTRA CARD(S)!`,
-            'booster'
-          );
         }
       }
       for (let i = 0; i < totalDraws; i++) {
@@ -2148,15 +2867,9 @@ function executeCardEffect(
         const pid = state.turnOrder[idx];
         const p = getPlayer(state, pid);
         if (p && p.alive && p.id !== actorId) {
-          // TAX_COLLECTOR: opponent draws 2 cards instead of 1 (matching caster!)
           if (hasPowerUp(state, p, 'TAX_COLLECTOR')) {
             state.drawQueue.push({ playerId: p.id }, { playerId: p.id });
             emitPowerUpTrigger(state, p, 'TAX_COLLECTOR');
-            addLog(
-              state,
-              `TAX COLLECTOR GRANTED ${p.name} 2 DRAWS ON UNIVERSAL DRAW!`,
-              'booster'
-            );
           } else {
             state.drawQueue.push({ playerId: p.id });
           }
@@ -2169,7 +2882,6 @@ function executeCardEffect(
 
     case 'RESET': {
       const alive = getAlivePlayers(state);
-      // RESET_ANCHOR: keep 1+ card per player BEFORE recycling hands (DEFUSE > BOMB > MIRROR > random)
       const anchoredByPlayer = new Map<string, CardInstance[]>();
       for (const p of alive) {
         const anchorCount = getEffectivePowerUpCount(state, p, 'RESET_ANCHOR');
@@ -2177,15 +2889,10 @@ function executeCardEffect(
           const kept: CardInstance[] = [];
           for (let k = 0; k < anchorCount && p.hand.length > 0; k++) {
             let pickIdx = p.hand.findIndex((c) => c.type === 'DEFUSE');
-            if (pickIdx === -1) {
-              pickIdx = p.hand.findIndex((c) => c.type === 'BOMB');
-            }
-            if (pickIdx === -1) {
-              pickIdx = p.hand.findIndex((c) => c.type === 'MIRROR');
-            }
-            if (pickIdx === -1) {
-              pickIdx = Math.floor(state.rng() * p.hand.length);
-            }
+            if (pickIdx === -1) pickIdx = p.hand.findIndex((c) => c.type === 'BOMB');
+            if (pickIdx === -1) pickIdx = p.hand.findIndex((c) => c.type === 'TIME_BOMB');
+            if (pickIdx === -1) pickIdx = p.hand.findIndex((c) => c.type === 'MIRROR');
+            if (pickIdx === -1) pickIdx = Math.floor(state.rng() * p.hand.length);
             const [c] = p.hand.splice(pickIdx, 1);
             kept.push(c);
           }
@@ -2207,7 +2914,6 @@ function executeCardEffect(
         p.hand = [];
       }
 
-      // Deal 3 cards directly from the full shuffled deck (Bombs are safe weapons when drawn!)
       shuffleArray(pool, state.rng);
 
       for (const p of alive) {
@@ -2222,7 +2928,7 @@ function executeCardEffect(
       state.drawPile = pool;
       addLog(
         state,
-        'GLOBAL RESET COMPLETE: HANDS & DISCARD RECYCLED, 3 CARDS DEALT TO ALL!',
+        'GLOBAL RESET COMPLETE: HANDS & DISCARD RECYCLED, 3 CARDS DEALT (TIME BOMBS INTACT)!',
         'system'
       );
       state.callbacks.onBanner?.('GLOBAL RESET COMPLETE!', 'system');
@@ -2256,9 +2962,7 @@ function executeCardEffect(
         }
       }
       addLog(state, 'SUPPLY DROP INITIATED FOR ALL ALIVE PLAYERS!', 'booster');
-      if (!processPackQueue(state)) {
-        afterStackResolved(state);
-      }
+      if (!processPackQueue(state)) afterStackResolved(state);
       return;
     }
 
@@ -2269,8 +2973,6 @@ function executeCardEffect(
         afterStackResolved(state);
         return;
       }
-
-      // If MIRRORed, the new stealer (effectiveActor) picks which Power-Up to steal from the original caster!
       if (wasMirrored || !siphonPowerUpId || !target.powerUps.includes(siphonPowerUpId)) {
         state.phase = 'PENDING_CHOICE';
         state.pendingChoice = {
@@ -2283,7 +2985,6 @@ function executeCardEffect(
         resetTurnDeadline(state);
         return;
       }
-
       completePowerSiphonSteal(state, actor, target, siphonPowerUpId, card);
       return;
     }
@@ -2294,6 +2995,20 @@ function executeCardEffect(
       return;
     }
   }
+}
+
+function checkFortifyOverflow(state: ServerGameState, player: ServerPlayer): boolean {
+  const maxSlots = getMaxPowerUpSlots(state, player);
+  if (player.powerUps.length > maxSlots) {
+    state.phase = 'PENDING_CHOICE';
+    state.pendingChoice = {
+      type: 'FORTIFY_EXILE_PICK',
+      actorId: player.id,
+    };
+    resetTurnDeadline(state);
+    return true;
+  }
+  return false;
 }
 
 function completePowerSiphonSteal(
@@ -2310,8 +3025,8 @@ function completePowerSiphonSteal(
     return;
   }
 
-  // If stealer already has 3 Power-Ups, prompt permanent discard to make room!
-  if (stealer.powerUps.length >= 3) {
+  const maxSlots = getMaxPowerUpSlots(state, stealer);
+  if (stealer.powerUps.length >= maxSlots) {
     state.phase = 'PENDING_CHOICE';
     state.pendingChoice = {
       type: 'POWER_SIPHON_REPLACE',
@@ -2332,10 +3047,9 @@ function completePowerSiphonSteal(
     `${stealer.name} SIPHONED ${POWER_UP_METADATA[powerUpId].name} FROM ${victim.name}!`,
     'booster'
   );
-  state.callbacks.onBanner?.(
-    `${stealer.name} STOLE ${POWER_UP_METADATA[powerUpId].name}!`,
-    'booster'
-  );
+  // If victim lost FORTIFY while holding 4 Power-Ups -> they now hold 3 (fine).
+  // Wait: if victim had 4 Power-Ups including FORTIFY and lost FORTIFY, they now have 3 (within limit)!
+  if (checkFortifyOverflow(state, victim)) return;
   afterStackResolved(state);
 }
 
@@ -2390,12 +3104,10 @@ export function submitChoice(
       const target = getPlayer(state, tid);
       const card = choice.sourceCard;
       state.pendingChoice = null;
-
       if (choice.isMirroredResolution && actor && target) {
         completePowerSiphonSteal(state, actor, target, pid, card);
         return { ok: true };
       }
-
       addLog(
         state,
         `${actor?.name} LAUNCHED POWER SIPHON AT ${target?.name}'S ${POWER_UP_METADATA[pid].name}!`,
@@ -2436,13 +3148,24 @@ export function submitChoice(
         stealer.powerUps.splice(repIdx, 1, choice.stolenPowerUpId);
         state.exiledPowerUps.push(replaceId);
         emitPowerUpTrigger(state, stealer, replaceId, 'EXILED!', true);
-        addLog(
-          state,
-          `${stealer.name} EXILED ${POWER_UP_METADATA[replaceId].name} AND STOLE ${POWER_UP_METADATA[choice.stolenPowerUpId].name}!`,
-          'booster'
-        );
       }
       if (choice.sourceCard) state.discardPile.push(choice.sourceCard);
+      state.pendingChoice = null;
+      if (checkFortifyOverflow(state, stealer)) return { ok: true };
+      afterStackResolved(state);
+      return { ok: true };
+    }
+
+    case 'FORTIFY_EXILE_PICK': {
+      const actor = getPlayer(state, choice.actorId);
+      const replaceId = payload.replacePowerUpId ?? payload.powerUpId;
+      if (!actor || !replaceId || !actor.powerUps.includes(replaceId)) {
+        return { ok: false, error: 'SELECT 1 POWER-UP TO EXILE DOWN TO 3 SLOTS' };
+      }
+      const idx = actor.powerUps.indexOf(replaceId);
+      actor.powerUps.splice(idx, 1);
+      state.exiledPowerUps.push(replaceId);
+      emitPowerUpTrigger(state, actor, replaceId, 'EXILED!', true);
       state.pendingChoice = null;
       afterStackResolved(state);
       return { ok: true };
@@ -2458,7 +3181,6 @@ export function submitChoice(
         afterStackResolved(state);
         return { ok: true };
       }
-
       if (payload.skipPack) {
         state.powerUpPile.push(...choice.options);
         shuffleArray(state.powerUpPile, state.rng);
@@ -2474,39 +3196,144 @@ export function submitChoice(
         return { ok: false, error: 'SELECT A POWER-UP FROM THE PACK OR SKIP' };
       }
 
-      if (actor.powerUps.length >= 3) {
+      const maxSlots = getMaxPowerUpSlots(state, actor);
+      if (actor.powerUps.length >= maxSlots) {
         const replaceId = payload.replacePowerUpId;
         if (!replaceId || !actor.powerUps.includes(replaceId)) {
           return {
             ok: false,
-            error:
-              'TRAY FULL (3/3): SELECT AN EXISTING POWER-UP TO PERMANENTLY EXILE',
+            error: `TRAY FULL (${maxSlots}/${maxSlots}): SELECT AN EXISTING POWER-UP TO PERMANENTLY EXILE`,
           };
         }
         const repIdx = actor.powerUps.indexOf(replaceId);
         actor.powerUps.splice(repIdx, 1, chosenId);
         state.exiledPowerUps.push(replaceId);
         emitPowerUpTrigger(state, actor, replaceId, 'EXILED!', true);
-        addLog(
-          state,
-          `${actor.name} PERMANENTLY EXILED ${POWER_UP_METADATA[replaceId].name} TO EQUIP ${POWER_UP_METADATA[chosenId].name}!`,
-          'booster'
-        );
       } else {
         actor.powerUps.push(chosenId);
-        addLog(
-          state,
-          `${actor.name} EQUIPPED ${POWER_UP_METADATA[chosenId].name}!`,
-          'booster'
-        );
+        addLog(state, `${actor.name} EQUIPPED ${POWER_UP_METADATA[chosenId].name}!`, 'booster');
       }
 
-      // Return ONLY unchosen options to powerUpPile and shuffle
       const unchosen = choice.options.filter((id) => id !== chosenId);
       state.powerUpPile.push(...unchosen);
       shuffleArray(state.powerUpPile, state.rng);
 
       if (choice.sourceCard) state.discardPile.push(choice.sourceCard);
+      state.pendingChoice = null;
+      if (checkFortifyOverflow(state, actor)) return { ok: true };
+      afterStackResolved(state);
+      return { ok: true };
+    }
+
+    case 'TIME_THIEF_PICK': {
+      const actor = getPlayer(state, choice.actorId);
+      const srcId = payload.sourcePlayerId;
+      const dstId = payload.targetId;
+      if (
+        !actor ||
+        !srcId ||
+        !dstId ||
+        !choice.afflictedPlayerIds.includes(srcId) ||
+        !choice.validTargetIds.includes(dstId)
+      ) {
+        return { ok: false, error: 'SELECT SOURCE TIME BOMB AND TARGET OPPONENT' };
+      }
+      const src = getPlayer(state, srcId);
+      const dst = getPlayer(state, dstId);
+      if (!src?.attachedTimeBomb || !dst || !dst.alive) {
+        state.pendingChoice = null;
+        afterStackResolved(state);
+        return { ok: true };
+      }
+      const stolen = src.attachedTimeBomb;
+      src.attachedTimeBomb = null;
+      consumeOneUsePowerUp(state, actor, 'TIME_THIEF');
+      state.pendingChoice = null;
+      attachOrAdvanceTimeBomb(
+        state,
+        dst,
+        actor.id,
+        stolen.card,
+        stolen.ticksRemaining
+      );
+      addLog(
+        state,
+        `${actor.name} USED TIME THIEF TO MOVE ${src.name}'S TIME BOMB ONTO ${dst.name}!`,
+        'booster'
+      );
+      afterStackResolved(state);
+      return { ok: true };
+    }
+
+    case 'WIRE_CUTTER_DISCARD': {
+      const actor = getPlayer(state, choice.actorId);
+      const ids = payload.cardIds ?? [];
+      if (!actor || ids.length !== 2 || ids[0] === ids[1]) {
+        return { ok: false, error: 'SELECT EXACTLY 2 CARDS TO DISCARD FOR WIRE CUTTER' };
+      }
+      const found = ids.map((id) => actor.hand.find((c) => c.id === id));
+      if (found.some((c) => !c)) {
+        return { ok: false, error: 'CARDS NOT IN HAND' };
+      }
+      for (const id of ids) {
+        const idx = actor.hand.findIndex((c) => c.id === id);
+        if (idx !== -1) {
+          const [disc] = actor.hand.splice(idx, 1);
+          state.discardPile.push(disc);
+        }
+      }
+      actor.wireCutterUsedThisTurn = true;
+      emitPowerUpTrigger(state, actor, 'WIRE_CUTTER');
+      state.pendingChoice = null;
+
+      if (choice.mode === 'ATTACHED' && actor.attachedTimeBomb) {
+        state.discardPile.push(actor.attachedTimeBomb.card);
+        actor.attachedTimeBomb = null;
+        addLog(
+          state,
+          `${actor.name} USED WIRE CUTTER TO DEFUSE THEIR ATTACHED TIME BOMB!`,
+          'booster'
+        );
+        triggerSecondWindIfOwned(state, actor);
+        afterStackResolved(state);
+        return { ok: true };
+      }
+
+      // REACTION mode: neutralize active BOMB/TIME_BOMB stack!
+      for (const entry of state.actionStack) state.discardPile.push(entry.card);
+      state.actionStack = [];
+      state.reactionDeadline = null;
+      state.reactionEligiblePlayerIds = [];
+      state.reactionAcceptedIds = [];
+      addLog(
+        state,
+        `${actor.name} USED WIRE CUTTER AS A MAKESHIFT DEFUSE!`,
+        'booster'
+      );
+      triggerSecondWindIfOwned(state, actor);
+      afterStackResolved(state);
+      return { ok: true };
+    }
+
+    case 'SLEIGHT_SWAP_PICK': {
+      const actor = getPlayer(state, choice.actorId);
+      const cid = payload.cardId;
+      if (!actor || !cid || state.discardPile.length === 0) {
+        return { ok: false, error: 'INVALID SLEIGHT OF HAND SWAP' };
+      }
+      const idx = actor.hand.findIndex((c) => c.id === cid);
+      if (idx === -1) return { ok: false, error: 'CARD NOT IN HAND' };
+      const topDiscard = state.discardPile.pop()!;
+      const [given] = actor.hand.splice(idx, 1);
+      state.discardPile.push(given);
+      actor.hand.push(topDiscard);
+      actor.sleightUsedThisTurn = true;
+      emitPowerUpTrigger(state, actor, 'SLEIGHT_OF_HAND');
+      addLog(
+        state,
+        `${actor.name} SWAPPED A CARD WITH DISCARD TOP VIA SLEIGHT OF HAND!`,
+        'booster'
+      );
       state.pendingChoice = null;
       afterStackResolved(state);
       return { ok: true };
@@ -2532,44 +3359,33 @@ export function submitChoice(
       }
 
       let stealIdx = idx;
-      // KEVLAR_POCKET: GRAB cannot steal any DEFUSE or BOMB card
       if (
         hasPowerUp(state, target, 'KEVLAR_POCKET') &&
         (target.hand[stealIdx].type === 'DEFUSE' ||
-          target.hand[stealIdx].type === 'BOMB')
+          target.hand[stealIdx].type === 'BOMB' ||
+          target.hand[stealIdx].type === 'TIME_BOMB')
       ) {
-        const unprotectedIndices = target.hand
+        const unprotected = target.hand
           .map((c, i) => ({ c, i }))
-          .filter((x) => x.c.type !== 'DEFUSE' && x.c.type !== 'BOMB');
-        emitPowerUpTrigger(state, target, 'KEVLAR_POCKET');
-        if (unprotectedIndices.length === 0) {
-          addLog(
-            state,
-            `${target.name}'S KEVLAR POCKET PROTECTED ALL DEFUSE/BOMB CARDS FROM GRAB!`,
-            'booster'
+          .filter(
+            (x) =>
+              x.c.type !== 'DEFUSE' &&
+              x.c.type !== 'BOMB' &&
+              x.c.type !== 'TIME_BOMB'
           );
+        emitPowerUpTrigger(state, target, 'KEVLAR_POCKET');
+        if (unprotected.length === 0) {
           stealIdx = -1;
         } else {
           stealIdx =
-            unprotectedIndices[
-              Math.floor(state.rng() * unprotectedIndices.length)
-            ].i;
-          addLog(
-            state,
-            `${target.name}'S KEVLAR POCKET PROTECTED DEFUSE/BOMB FROM GRAB!`,
-            'booster'
-          );
+            unprotected[Math.floor(state.rng() * unprotected.length)].i;
         }
       }
 
       if (stealIdx !== -1) {
         const [stolen] = target.hand.splice(stealIdx, 1);
         actor.hand.push(stolen);
-        addLog(
-          state,
-          `${actor.name} GRABBED A HIDDEN CARD FROM ${target.name}`,
-          'action'
-        );
+        addLog(state, `${actor.name} GRABBED A HIDDEN CARD FROM ${target.name}`, 'action');
       }
 
       choice.remainingPicks -= 1;
@@ -2578,15 +3394,9 @@ export function submitChoice(
         return { ok: true };
       }
 
-      // POCKET_SAND: attacker becomes blocked for their next turn
       if (hasPowerUp(state, target, 'POCKET_SAND')) {
         actor.blocked = true;
         emitPowerUpTrigger(state, target, 'POCKET_SAND');
-        addLog(
-          state,
-          `${target.name}'S POCKET SAND BLOCKED ${actor.name}!`,
-          'booster'
-        );
       }
 
       state.discardPile.push(choice.sourceCard);
@@ -2606,16 +3416,10 @@ export function submitChoice(
       }
       const cid = payload.cardId;
       const idx = donor.hand.findIndex((c) => c.id === cid);
-      if (idx === -1) {
-        return { ok: false, error: 'CARD NOT IN YOUR HAND' };
-      }
+      if (idx === -1) return { ok: false, error: 'CARD NOT IN YOUR HAND' };
       const [given] = donor.hand.splice(idx, 1);
       receiver.hand.push(given);
-      addLog(
-        state,
-        `${donor.name} DONATED A CARD TO ${receiver.name}`,
-        'action'
-      );
+      addLog(state, `${donor.name} DONATED A CARD TO ${receiver.name}`, 'action');
 
       choice.remainingPicks -= 1;
       if (choice.remainingPicks > 0 && donor.hand.length > 0) {
@@ -2623,15 +3427,9 @@ export function submitChoice(
         return { ok: true };
       }
 
-      // POCKET_SAND: attacker (receiver) becomes blocked
       if (hasPowerUp(state, donor, 'POCKET_SAND')) {
         receiver.blocked = true;
         emitPowerUpTrigger(state, donor, 'POCKET_SAND');
-        addLog(
-          state,
-          `${donor.name}'S POCKET SAND BLOCKED ${receiver.name}!`,
-          'booster'
-        );
       }
 
       state.discardPile.push(choice.sourceCard);
@@ -2643,8 +3441,7 @@ export function submitChoice(
     case 'SEARCH_PICK': {
       const actor = getPlayer(state, choice.actorId);
       const cid = payload.cardId;
-      const valid = choice.cards.some((c) => c.id === cid);
-      if (!actor || !cid || !valid) {
+      if (!actor || !cid || !choice.cards.some((c) => c.id === cid)) {
         return { ok: false, error: 'INVALID SEARCH CARD SELECTION' };
       }
       const deckIdx = state.drawPile.findIndex((c) => c.id === cid);
@@ -2654,21 +3451,17 @@ export function submitChoice(
       }
       state.discardPile.push(choice.sourceCard);
       state.pendingChoice = null;
-      addLog(
-        state,
-        `${actor.name} SALVAGED 1 CARD VIA SEARCH (DECK ORDER PRESERVED)`,
-        'info'
-      );
+      addLog(state, `${actor.name} SALVAGED 1 CARD VIA SEARCH`, 'info');
       afterStackResolved(state);
       return { ok: true };
     }
 
-    case 'JUNKYARD_PICK': {
+    case 'JUNKYARD_PICK':
+    case 'SALVAGE_PICK': {
       const actor = getPlayer(state, choice.actorId);
       const cid = payload.cardId;
-      const valid = choice.cards.some((c) => c.id === cid);
-      if (!actor || !cid || !valid) {
-        return { ok: false, error: 'INVALID JUNKYARD CARD SELECTION' };
+      if (!actor || !cid || !choice.cards.some((c) => c.id === cid)) {
+        return { ok: false, error: 'INVALID DISCARD CARD SELECTION' };
       }
       const discIdx = state.discardPile.findIndex((c) => c.id === cid);
       if (discIdx !== -1) {
@@ -2679,7 +3472,7 @@ export function submitChoice(
       state.pendingChoice = null;
       addLog(
         state,
-        `${actor.name} RECOVERED A CARD FROM THE JUNKYARD`,
+        `${actor.name} RECOVERED A CARD VIA ${choice.type === 'SALVAGE_PICK' ? 'SALVAGE' : 'JUNKYARD'}`,
         'info'
       );
       afterStackResolved(state);
@@ -2708,17 +3501,38 @@ export function endTurn(
   state.pendingEndTurn = true;
   state.turnDeadline = null;
 
-  if (player.skipDraw) {
-    player.skipDraw = false;
-    addLog(state, `${player.name} SKIPPED THEIR END-OF-TURN DRAW`, 'info');
-    advanceTurn(state);
+  // MINIMALIST: ending turn with 0 or 1 card skips End-Turn draw & grants 1-use free MIRROR shield!
+  if (hasPowerUp(state, player, 'MINIMALIST') && player.hand.length <= 1) {
+    player.minimalistShield = true;
+    emitPowerUpTrigger(state, player, 'MINIMALIST');
+    addLog(
+      state,
+      `${player.name}'S MINIMALIST SKIPPED DRAW AND GRANTED A FREE MIRROR SHIELD!`,
+      'booster'
+    );
+    finishEndTurnAndAdvance(state, player);
     return { ok: true };
   }
 
-  const endDraws = hasPowerUp(state, player, 'OVERCLOCK') ? 2 : 1;
-  if (endDraws === 2) {
-    emitPowerUpTrigger(state, player, 'OVERCLOCK');
+  if (player.skipDraw) {
+    player.skipDraw = false;
+    addLog(state, `${player.name} SKIPPED THEIR END-OF-TURN DRAW`, 'info');
+    finishEndTurnAndAdvance(state, player);
+    return { ok: true };
   }
+
+  let endDraws = hasPowerUp(state, player, 'OVERCLOCK') ? 2 : 1;
+  if (endDraws === 2) emitPowerUpTrigger(state, player, 'OVERCLOCK');
+
+  // ADRENALINE: while afflicted by TIME_BOMB, draw +1 extra (+2 with MIMIC) at End Turn!
+  if (player.attachedTimeBomb) {
+    const adr = getEffectivePowerUpCount(state, player, 'ADRENALINE');
+    if (adr > 0) {
+      endDraws += adr;
+      emitPowerUpTrigger(state, player, 'ADRENALINE', `RUSH +${adr}!`);
+    }
+  }
+
   for (let i = 0; i < endDraws; i++) {
     state.drawQueue.push({ playerId: player.id });
   }
@@ -2726,10 +3540,65 @@ export function endTurn(
   return { ok: true };
 }
 
-/**
- * AFK Turn Timer Auto-Advance:
- * At 0s, auto-resolves any PENDING_CHOICE randomly and triggers END TURN so AFK players never stall.
- */
+function finishEndTurnAndAdvance(
+  state: ServerGameState,
+  endingPlayer: ServerPlayer | undefined
+): void {
+  if (endingPlayer && endingPlayer.alive) {
+    // BOMB_FACTORY: every 2nd turn ended without playing a BOMB generates 1 BOMB (every turn with MIMIC)!
+    const bf = getEffectivePowerUpCount(state, endingPlayer, 'BOMB_FACTORY');
+    if (bf > 0) {
+      if (endingPlayer.playedBombThisTurn) {
+        endingPlayer.turnsWithoutBomb = 0;
+      } else {
+        endingPlayer.turnsWithoutBomb += 1;
+        const interval = bf >= 2 ? 1 : 2;
+        if (endingPlayer.turnsWithoutBomb >= interval) {
+          endingPlayer.turnsWithoutBomb = 0;
+          endingPlayer.hand.push({ id: nextUid(state, 'c_bf'), type: 'BOMB' });
+          emitPowerUpTrigger(state, endingPlayer, 'BOMB_FACTORY');
+          addLog(
+            state,
+            `BOMB FACTORY GENERATED A BOMB FOR ${endingPlayer.name}!`,
+            'booster'
+          );
+        }
+      }
+    }
+
+    // Tick attached TIME_BOMB at end of turn (even if skipDraw was active!)
+    if (endingPlayer.attachedTimeBomb) {
+      const chrono = getEffectivePowerUpCount(state, endingPlayer, 'CHRONO_LOCK');
+      const tickInterval = chrono >= 2 ? 3 : chrono === 1 ? 2 : 1;
+      const tb = endingPlayer.attachedTimeBomb;
+      tb.chronoSkipCount = (tb.chronoSkipCount ?? 0) + 1;
+
+      if (tb.chronoSkipCount >= tickInterval) {
+        tb.chronoSkipCount = 0;
+        tb.ticksRemaining -= 1;
+        addLog(
+          state,
+          `${endingPlayer.name}'S TIME BOMB TICKED DOWN TO ${tb.ticksRemaining}!`,
+          'danger'
+        );
+        if (tb.ticksRemaining <= 0) {
+          detonateAttachedTimeBomb(state, endingPlayer);
+          if (state.phase === 'GAME_OVER') return;
+        }
+      } else {
+        emitPowerUpTrigger(state, endingPlayer, 'CHRONO_LOCK');
+        addLog(
+          state,
+          `CHRONO LOCK DELAYED ${endingPlayer.name}'S TIME BOMB TICK!`,
+          'booster'
+        );
+      }
+    }
+  }
+
+  advanceTurn(state);
+}
+
 export function handleTurnTimeout(state: ServerGameState): boolean {
   if (state.phase === 'PENDING_CHOICE' && state.pendingChoice) {
     const c = state.pendingChoice;
@@ -2754,7 +3623,8 @@ export function handleTurnTimeout(state: ServerGameState): boolean {
         return true;
       }
       case 'SEARCH_PICK':
-      case 'JUNKYARD_PICK': {
+      case 'JUNKYARD_PICK':
+      case 'SALVAGE_PICK': {
         const card = c.cards[Math.floor(state.rng() * c.cards.length)];
         submitChoice(state, c.actorId, { cardId: card?.id });
         return true;
@@ -2771,9 +3641,37 @@ export function handleTurnTimeout(state: ServerGameState): boolean {
         });
         return true;
       }
-      case 'POWER_SIPHON_REPLACE': {
+      case 'POWER_SIPHON_REPLACE':
+      case 'FORTIFY_EXILE_PICK': {
         const p = getPlayer(state, c.actorId);
         submitChoice(state, c.actorId, { replacePowerUpId: p?.powerUps[0] });
+        return true;
+      }
+      case 'TIME_THIEF_PICK': {
+        submitChoice(state, c.actorId, {
+          sourcePlayerId: c.afflictedPlayerIds[0],
+          targetId: c.validTargetIds[0],
+        });
+        return true;
+      }
+      case 'WIRE_CUTTER_DISCARD': {
+        const p = getPlayer(state, c.actorId);
+        if (p && p.hand.length >= 2) {
+          submitChoice(state, c.actorId, { cardIds: [p.hand[0].id, p.hand[1].id] });
+        } else {
+          state.pendingChoice = null;
+          afterStackResolved(state);
+        }
+        return true;
+      }
+      case 'SLEIGHT_SWAP_PICK': {
+        const p = getPlayer(state, c.actorId);
+        if (p && p.hand.length > 0) {
+          submitChoice(state, c.actorId, { cardId: p.hand[0].id });
+        } else {
+          state.pendingChoice = null;
+          afterStackResolved(state);
+        }
         return true;
       }
     }
@@ -2791,10 +3689,6 @@ export function handleTurnTimeout(state: ServerGameState): boolean {
   return false;
 }
 
-/**
- * Prevents soft-locks when a human player disconnects or leaves mid-match
- * while holding a PENDING_CHOICE or blocking a REACTION_PHASE.
- */
 export function handlePlayerDisconnect(
   state: ServerGameState,
   playerId: string
@@ -2820,7 +3714,6 @@ export function handlePlayerDisconnect(
 }
 
 export function processDrawQueue(state: ServerGameState): void {
-  // Safe Drawing Everywhere: Bombs drawn from the deck go directly into hand as weapons!
   while (state.drawQueue.length > 0) {
     const item = state.drawQueue.shift()!;
     const player = getPlayer(state, item.playerId);
@@ -2828,12 +3721,7 @@ export function processDrawQueue(state: ServerGameState): void {
       state.drawQueue = state.drawQueue.filter((q) => q.playerId !== item.playerId);
       continue;
     }
-
-    const available = ensureDrawPileAvailable(state);
-    if (!available) {
-      continue;
-    }
-
+    if (!ensureDrawPileAvailable(state)) continue;
     const drawn = state.drawPile.shift()!;
     player.hand.push(drawn);
     addLog(state, `${player.name} DREW A CARD`, 'info');
@@ -2842,7 +3730,8 @@ export function processDrawQueue(state: ServerGameState): void {
   if (state.phase === 'GAME_OVER') return;
 
   if (state.pendingEndTurn) {
-    advanceTurn(state);
+    const active = getPlayer(state, getActivePlayerId(state));
+    finishEndTurnAndAdvance(state, active);
   } else {
     state.phase = 'ACTION_PHASE';
     resetTurnDeadline(state);
@@ -2851,6 +3740,29 @@ export function processDrawQueue(state: ServerGameState): void {
 
 function afterStackResolved(state: ServerGameState): void {
   if (state.phase === 'GAME_OVER') return;
+
+  // DOUBLE_BARREL queued follow-up BOMB attack!
+  while (state.bombQueue.length > 0) {
+    const nextBomb = state.bombQueue.shift()!;
+    const actor = getPlayer(state, nextBomb.actorId);
+    const target = getPlayer(state, nextBomb.targetId);
+    if (!actor || !actor.alive || !target || !target.alive) continue;
+    addLog(
+      state,
+      `DOUBLE BARREL LAUNCHED SECOND BOMB AT ${target.name}!`,
+      'danger'
+    );
+    pushToStackAndOpenReaction(state, {
+      id: nextUid(state, 'stk'),
+      card: nextBomb.card,
+      actorId: actor.id,
+      targetId: target.id,
+      source: 'PLAY',
+      isGlobal: false,
+    });
+    return;
+  }
+
   if (state.packQueue.length > 0) {
     if (processPackQueue(state)) return;
   }
@@ -2859,7 +3771,8 @@ function afterStackResolved(state: ServerGameState): void {
     return;
   }
   if (state.pendingEndTurn) {
-    advanceTurn(state);
+    const active = getPlayer(state, getActivePlayerId(state));
+    finishEndTurnAndAdvance(state, active);
     return;
   }
   state.phase = 'ACTION_PHASE';
@@ -2869,7 +3782,13 @@ function afterStackResolved(state: ServerGameState): void {
 function onTurnStart(state: ServerGameState, player: ServerPlayer): void {
   player.quickDrawUsedThisTurn = false;
   player.proactivePlaysThisTurn = 0;
+  player.cardsPlayedThisTurn = 0;
+  player.playedBombThisTurn = false;
   player.bypassUsedThisTurn = 0;
+  player.wireCutterUsedThisTurn = false;
+  player.sleightUsedThisTurn = false;
+  player.smokeScreened = false;
+  player.minimalistShield = false;
 
   if (!isChaosMode(state)) {
     state.phase = 'ACTION_PHASE';
@@ -2877,7 +3796,15 @@ function onTurnStart(state: ServerGameState, player: ServerPlayer): void {
     return;
   }
 
-  // CHAOS_CORE: every 3rd turn start (or every 2nd with MIMIC) opens a free 3-card pack
+  // LUCKY_SEVEN: if starting turn with >= 7 cards, draw 1 extra (2 with MIMIC)!
+  const l7 = getEffectivePowerUpCount(state, player, 'LUCKY_SEVEN');
+  if (l7 > 0 && player.hand.length >= 7) {
+    for (let i = 0; i < l7; i++) drawTopCard(state, player);
+    emitPowerUpTrigger(state, player, 'LUCKY_SEVEN');
+    addLog(state, `LUCKY SEVEN DREW ${l7} EXTRA CARD(S) FOR ${player.name}!`, 'booster');
+  }
+
+  // CHAOS_CORE: every 3rd turn start (2nd with MIMIC) opens a free 3-card pack
   const coreCount = getEffectivePowerUpCount(state, player, 'CHAOS_CORE');
   if (coreCount > 0) {
     player.chaosCoreTurns += 1;
@@ -2885,13 +3812,8 @@ function onTurnStart(state: ServerGameState, player: ServerPlayer): void {
     if (player.chaosCoreTurns >= interval) {
       player.chaosCoreTurns = 0;
       emitPowerUpTrigger(state, player, 'CHAOS_CORE');
-      addLog(
-        state,
-        `CHAOS CORE ACTIVATED! FREE BOOSTER PACK FOR ${player.name}!`,
-        'booster'
-      );
-      const opened = openPackForPlayer(state, player.id, 'CHAOS_CORE');
-      if (opened) return;
+      addLog(state, `CHAOS CORE ACTIVATED! FREE BOOSTER PACK FOR ${player.name}!`, 'booster');
+      if (openPackForPlayer(state, player.id, 'CHAOS_CORE')) return;
     }
   }
 
@@ -2935,9 +3857,9 @@ export function serializeForPlayer(
 
   const players: PlayerPublicView[] = state.players.map((p) => {
     const hideHandCount =
-      isChaosMode(state) &&
       p.id !== playerId &&
-      hasPowerUp(state, p, 'PHANTOM_SHROUD');
+      ((isChaosMode(state) && hasPowerUp(state, p, 'PHANTOM_SHROUD')) ||
+        p.smokeScreened);
 
     const bypassCap =
       p.id === playerId ? getEffectivePowerUpCount(state, p, 'BYPASS_CHIP') : 0;
@@ -2954,7 +3876,16 @@ export function serializeForPlayer(
       handCount: hideHandCount ? null : p.hand.length,
       skipDraw: p.skipDraw,
       blocked: p.blocked,
+      smokeScreened: p.smokeScreened,
+      minimalistShield: p.minimalistShield,
+      attachedTimeBomb: p.attachedTimeBomb
+        ? {
+            ticksRemaining: p.attachedTimeBomb.ticksRemaining,
+            sourcePlayerId: p.attachedTimeBomb.sourcePlayerId,
+          }
+        : null,
       powerUps: isChaosMode(state) ? [...p.powerUps] : [],
+      maxPowerUpSlots: getMaxPowerUpSlots(state, p),
       bypassRemaining:
         p.id === playerId && p.blocked
           ? Math.max(0, bypassCap - p.bypassUsedThisTurn)
@@ -2962,6 +3893,17 @@ export function serializeForPlayer(
       overclockPlaysRemaining: hasOverclock
         ? Math.max(0, 2 - p.proactivePlaysThisTurn)
         : undefined,
+      wireCutterAvailable:
+        p.id === playerId &&
+        hasPowerUp(state, p, 'WIRE_CUTTER') &&
+        !p.wireCutterUsedThisTurn &&
+        p.hand.length >= 2,
+      sleightAvailable:
+        p.id === playerId &&
+        hasPowerUp(state, p, 'SLEIGHT_OF_HAND') &&
+        !p.sleightUsedThisTurn &&
+        state.discardPile.length > 0 &&
+        p.hand.length > 0,
     };
     if (p.id !== playerId && myRevealedTargets.has(p.id)) {
       view.revealedHand = p.hand.map((c) => ({ ...c }));
@@ -2969,15 +3911,26 @@ export function serializeForPlayer(
     return view;
   });
 
-  // BOMB_RADAR: strictly private alert only to owner on their turn when top of drawPile is BOMB
+  // BOMB_RADAR: privately alerts owner on their turn when drawPile[0] is BOMB or TIME_BOMB
   const bombRadarAlert = Boolean(
     isChaosMode(state) &&
       me &&
       me.alive &&
       activeId === playerId &&
       hasPowerUp(state, me, 'BOMB_RADAR') &&
-      state.drawPile[0]?.type === 'BOMB'
+      (state.drawPile[0]?.type === 'BOMB' ||
+        state.drawPile[0]?.type === 'TIME_BOMB')
   );
+
+  // CARD_COUNTER: owner-only exact counts of BOMB, TIME_BOMB, and DEFUSE remaining in drawPile
+  let cardCounterInfo: CardCounterInfo | undefined;
+  if (isChaosMode(state) && me && me.alive && hasPowerUp(state, me, 'CARD_COUNTER')) {
+    cardCounterInfo = {
+      bombs: state.drawPile.filter((c) => c.type === 'BOMB').length,
+      timeBombs: state.drawPile.filter((c) => c.type === 'TIME_BOMB').length,
+      defuses: state.drawPile.filter((c) => c.type === 'DEFUSE').length,
+    };
+  }
 
   let sanitizedChoice: SanitizedPendingChoice | null = null;
   if (state.pendingChoice) {
@@ -2985,12 +3938,25 @@ export function serializeForPlayer(
     switch (c.type) {
       case 'GRAB_CARD': {
         const target = getPlayer(state, c.targetId);
+        const actor = getPlayer(state, c.actorId);
+        let bombIndices: number[] | undefined;
+        if (
+          c.actorId === playerId &&
+          target &&
+          hasPowerUp(state, actor, 'MAGNETIC_GLOVES')
+        ) {
+          bombIndices = target.hand
+            .map((card, i) => ({ card, i }))
+            .filter((x) => x.card.type === 'BOMB' || x.card.type === 'TIME_BOMB')
+            .map((x) => x.i);
+        }
         sanitizedChoice = {
           type: 'GRAB_CARD',
           actorId: c.actorId,
           targetId: c.targetId,
           targetHandCount: target?.hand.length ?? 0,
           remainingPicks: c.remainingPicks,
+          bombIndices,
         };
         break;
       }
@@ -3013,19 +3979,11 @@ export function serializeForPlayer(
         };
         break;
       }
-      case 'SEARCH_PICK': {
+      case 'SEARCH_PICK':
+      case 'JUNKYARD_PICK':
+      case 'SALVAGE_PICK': {
         sanitizedChoice = {
-          type: 'SEARCH_PICK',
-          actorId: c.actorId,
-          cardCount: c.cards.length,
-          cards:
-            c.actorId === playerId ? c.cards.map((x) => ({ ...x })) : undefined,
-        };
-        break;
-      }
-      case 'JUNKYARD_PICK': {
-        sanitizedChoice = {
-          type: 'JUNKYARD_PICK',
+          type: c.type,
           actorId: c.actorId,
           cardCount: c.cards.length,
           cards:
@@ -3035,13 +3993,15 @@ export function serializeForPlayer(
       }
       case 'POWER_UP_PICK': {
         const actor = getPlayer(state, c.actorId);
+        const maxSlots = getMaxPowerUpSlots(state, actor);
         sanitizedChoice = {
           type: 'POWER_UP_PICK',
           actorId: c.actorId,
           packType: c.packType,
           optionCount: c.options.length,
           options: c.actorId === playerId ? [...c.options] : undefined,
-          needsReplace: (actor?.powerUps.length ?? 0) >= 3,
+          needsReplace: (actor?.powerUps.length ?? 0) >= maxSlots,
+          maxSlots,
         };
         break;
       }
@@ -3063,6 +4023,41 @@ export function serializeForPlayer(
           actorId: c.actorId,
           stolenPowerUpId: c.stolenPowerUpId,
           fromPlayerId: c.fromPlayerId,
+        };
+        break;
+      }
+      case 'TIME_THIEF_PICK': {
+        sanitizedChoice = {
+          type: 'TIME_THIEF_PICK',
+          actorId: c.actorId,
+          afflictedPlayerIds: [...c.afflictedPlayerIds],
+          validTargetIds: [...c.validTargetIds],
+        };
+        break;
+      }
+      case 'WIRE_CUTTER_DISCARD': {
+        sanitizedChoice = {
+          type: 'WIRE_CUTTER_DISCARD',
+          actorId: c.actorId,
+          requiredCount: 2,
+        };
+        break;
+      }
+      case 'SLEIGHT_SWAP_PICK': {
+        const top = state.discardPile[state.discardPile.length - 1];
+        if (top) {
+          sanitizedChoice = {
+            type: 'SLEIGHT_SWAP_PICK',
+            actorId: c.actorId,
+            discardTop: { ...top },
+          };
+        }
+        break;
+      }
+      case 'FORTIFY_EXILE_PICK': {
+        sanitizedChoice = {
+          type: 'FORTIFY_EXILE_PICK',
+          actorId: c.actorId,
         };
         break;
       }
@@ -3089,6 +4084,7 @@ export function serializeForPlayer(
     powerUpPileCount: state.powerUpPile.length,
     exiledPowerUps: [...state.exiledPowerUps],
     bombRadarAlert,
+    cardCounterInfo,
     myHand: me ? me.hand.map((c) => ({ ...c })) : [],
     myId: playerId,
     actionStack: state.actionStack.map((e) => ({

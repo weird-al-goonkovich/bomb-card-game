@@ -1,5 +1,4 @@
-import React from 'react';
-import { motion } from 'framer-motion';
+import React, { useState } from 'react';
 import type { CardInstance } from '@bomb/shared';
 import { useCardDrag } from '../hooks/useCardDrag';
 import { CardTile } from './CardTile';
@@ -24,10 +23,11 @@ interface DraggableCardProps {
 }
 
 /**
- * Decoupled Outer Drag Wrapper:
- * - Handles ONLY screen-space x/y drag offset & velocity sway (NO `layout` animation while dragging!).
- * - Freezes inner 3D tilt/hover/idle bobbing immediately when `isDragging === true`.
- * - Isolates pointer events on visual subtree & sibling cards while dragging so drop zones never flicker.
+ * Balatro-grade DraggableCard:
+ * - Zero Framer Motion `layout` / `whileHover` fighting pointer coordinates.
+ * - 3-state scale: 1.0x idle, 1.10x hover (0.125s ease-out), 1.30x drag (in RAF portal).
+ * - While dragging, the in-hand slot becomes a translucent ghost placeholder while
+ *   DragContext renders the smooth RAF-lerped card + rotated drop shadow on top.
  */
 export const DraggableCard: React.FC<DraggableCardProps> = ({
   card,
@@ -47,8 +47,10 @@ export const DraggableCard: React.FC<DraggableCardProps> = ({
   onInvalidDrop,
   onReorder,
 }) => {
+  const [hovered, setHovered] = useState(false);
+
   const { dragState, bind } = useCardDrag({
-    cardId: card.id,
+    card,
     index,
     totalCount,
     playable,
@@ -66,54 +68,32 @@ export const DraggableCard: React.FC<DraggableCardProps> = ({
   const isThisDragging = dragState.isDragging;
   const disableSiblingPointers = anyCardDragging && !isThisDragging;
 
+  const hoverScale = !anyCardDragging && hovered ? 1.1 : 1.0;
+
   return (
-    <motion.div
+    <div
       {...bind}
-      layout={!isThisDragging}
-      animate={
-        isThisDragging
-          ? {
-              x: dragState.dx,
-              y: dragState.dy,
-              scale: 1.14,
-              rotate: dragState.rotateZ,
-            }
-          : dragState.errorShake
-          ? {
-              x: [0, -12, 12, -8, 8, -4, 0],
-              y: 0,
-              scale: 1,
-              rotate: 0,
-            }
-          : {
-              x: 0,
-              y: 0,
-              scale: 1,
-              rotate: 0,
-            }
-      }
-      transition={
-        isThisDragging
-          ? {
-              x: { duration: 0 },
-              y: { duration: 0 },
-              scale: { type: 'spring', stiffness: 520, damping: 28 },
-              rotate: { type: 'spring', stiffness: 360, damping: 24 },
-            }
-          : { type: 'spring', stiffness: 420, damping: 26, mass: 0.7 }
-      }
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
       style={{
         touchAction: 'none',
         userSelect: 'none',
-        zIndex: isThisDragging ? 9999 : selected ? 40 : index + 1,
+        zIndex: selected ? 45 : hovered && !anyCardDragging ? 35 : index + 1,
         pointerEvents: disableSiblingPointers ? 'none' : 'auto',
-        filter: isThisDragging
-          ? 'drop-shadow(0px 28px 10px rgba(0,0,0,0.82))'
-          : undefined,
+        opacity: isThisDragging ? 0.18 : 1,
+        transform: isThisDragging
+          ? 'scale(0.95)'
+          : dragState.errorShake
+          ? 'translateX(-6px)'
+          : `scale(${hoverScale})`,
+        transition: isThisDragging
+          ? 'none'
+          : 'transform 0.125s ease-out, opacity 0.125s ease-out',
       }}
-      className="relative cursor-grab active:cursor-grabbing"
+      className={`relative cursor-grab active:cursor-grabbing ${
+        dragState.errorShake ? 'animate-shake' : ''
+      }`}
     >
-      {/* Visual subtree has pointer-events: none while dragging so drop zones below receive hit-tests cleanly */}
       <div style={{ pointerEvents: isThisDragging ? 'none' : 'auto' }}>
         <CardTile
           card={card}
@@ -126,6 +106,6 @@ export const DraggableCard: React.FC<DraggableCardProps> = ({
           showTooltip={!anyCardDragging}
         />
       </div>
-    </motion.div>
+    </div>
   );
 };

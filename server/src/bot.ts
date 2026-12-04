@@ -1,11 +1,14 @@
 import {
   POWER_UP_METADATA,
+  getRootThreat,
   isBoosterCardType,
 } from '@bomb/shared';
 import {
   acceptReaction,
+  counterAttachedTimeBomb,
   endTurn,
   getActivePlayerId,
+  getMaxPowerUpSlots,
   getPlayer,
   hasPowerUp,
   isChaosMode,
@@ -23,17 +26,16 @@ export function runBotStep(state: ServerGameState): boolean {
   // 1. Reaction phase (Bots can react freely even when BLOCKED!)
   if (state.phase === 'REACTION_PHASE' && state.actionStack.length > 0) {
     const top = state.actionStack[state.actionStack.length - 1];
+    const rootThreat = getRootThreat(state.actionStack);
     for (const pid of state.reactionEligiblePlayerIds) {
       if (state.reactionAcceptedIds.includes(pid)) continue;
       const bot = getPlayer(state, pid);
       if (!bot || !bot.isBot || !bot.alive) continue;
 
-      if (top.card.type === 'BOMB' && top.targetId === bot.id) {
+      // Incoming BOMB (including a Mirrored Bomb!)
+      if (rootThreat && rootThreat.card.type === 'BOMB' && top.targetId === bot.id) {
         const defuse = bot.hand.find((c) => c.type === 'DEFUSE');
-        const mirror =
-          top.source === 'PLAY'
-            ? bot.hand.find((c) => c.type === 'MIRROR')
-            : undefined;
+        const mirror = bot.hand.find((c) => c.type === 'MIRROR');
         const counterBomb = bot.hand.find((c) => c.type === 'BOMB');
 
         if (mirror && Math.random() < 0.45) {
@@ -50,6 +52,29 @@ export function runBotStep(state: ServerGameState): boolean {
         }
         if (counterBomb) {
           if (reactCard(state, bot.id, counterBomb.id).ok) return true;
+        }
+        acceptReaction(state, bot.id);
+        return true;
+      }
+
+      // Incoming TIME_BOMB (can be countered with DEFUSE, BOMB, or TIME_BOMB; not MIRROR/DISABLE)
+      if (
+        rootThreat &&
+        rootThreat.card.type === 'TIME_BOMB' &&
+        top.targetId === bot.id
+      ) {
+        const counterTB = bot.hand.find((c) => c.type === 'TIME_BOMB');
+        const counterBomb = bot.hand.find((c) => c.type === 'BOMB');
+        const defuse = bot.hand.find((c) => c.type === 'DEFUSE');
+
+        if (counterTB && Math.random() < 0.6) {
+          if (reactCard(state, bot.id, counterTB.id).ok) return true;
+        }
+        if (counterBomb && Math.random() < 0.5) {
+          if (reactCard(state, bot.id, counterBomb.id).ok) return true;
+        }
+        if (defuse && Math.random() < 0.45) {
+          if (reactCard(state, bot.id, defuse.id).ok) return true;
         }
         acceptReaction(state, bot.id);
         return true;
@@ -98,18 +123,48 @@ export function runBotStep(state: ServerGameState): boolean {
         }
         return false;
       }
+      case 'TIME_THIEF_PICK': {
+        const src = choice.afflictedPlayerIds[0];
+        const dst = choice.validTargetIds[0];
+        if (src && dst) {
+          submitChoice(state, bot.id, { sourcePlayerId: src, targetId: dst });
+          return true;
+        }
+        return false;
+      }
       case 'GRAB_CARD': {
         const target = getPlayer(state, choice.targetId);
         const count = target?.hand.length ?? 0;
-        const idx = count > 0 ? Math.floor(Math.random() * count) : 0;
+        let idx = count > 0 ? Math.floor(Math.random() * count) : 0;
+        if (
+          hasPowerUp(state, bot, 'MAGNETIC_GLOVES') &&
+          target &&
+          target.hand.length > 0
+        ) {
+          const bombIdx = target.hand.findIndex(
+            (c) => c.type === 'BOMB' || c.type === 'TIME_BOMB'
+          );
+          if (bombIdx >= 0) idx = bombIdx;
+        }
         submitChoice(state, bot.id, { cardIndex: idx });
         return true;
       }
-      case 'DONATION_GIVE_CARD': {
+      case 'WIRE_CUTTER_DISCARD': {
+        if (bot.hand.length >= 2) {
+          submitChoice(state, bot.id, { cardIds: [bot.hand[0].id, bot.hand[1].id] });
+          return true;
+        }
+        return false;
+      }
+      case 'DONATION_GIVE_CARD':
+      case 'SLEIGHT_SWAP_PICK': {
         const preferred =
           bot.hand.find(
             (c) =>
-              c.type !== 'DEFUSE' && c.type !== 'MIRROR' && c.type !== 'BOMB'
+              c.type !== 'DEFUSE' &&
+              c.type !== 'MIRROR' &&
+              c.type !== 'BOMB' &&
+              c.type !== 'TIME_BOMB'
           ) ?? bot.hand[0];
         if (preferred) {
           submitChoice(state, bot.id, { cardId: preferred.id });
@@ -118,8 +173,20 @@ export function runBotStep(state: ServerGameState): boolean {
         return false;
       }
       case 'SEARCH_PICK':
-      case 'JUNKYARD_PICK': {
-        const priority = ['BOMB', 'DEFUSE', 'MIRROR', 'DISABLE', 'MEGA_PACK', 'POWER_UP', 'SKIP', 'BLOCK'];
+      case 'JUNKYARD_PICK':
+      case 'SALVAGE_PICK': {
+        const priority = [
+          'BOMB',
+          'TIME_BOMB',
+          'DEFUSE',
+          'MIRROR',
+          'DISABLE',
+          'MEGA_PACK',
+          'POWER_UP',
+          'BURN',
+          'SKIP',
+          'BLOCK',
+        ];
         let chosen = choice.cards[0];
         for (const pType of priority) {
           const found = choice.cards.find((c) => c.type === pType);
@@ -135,7 +202,6 @@ export function runBotStep(state: ServerGameState): boolean {
         return false;
       }
       case 'POWER_UP_PICK': {
-        // Prefer RARE > UNCOMMON > COMMON
         const sorted = [...choice.options].sort((a, b) => {
           const rank = { RARE: 3, UNCOMMON: 2, COMMON: 1 };
           return (
@@ -147,8 +213,8 @@ export function runBotStep(state: ServerGameState): boolean {
           submitChoice(state, bot.id, { skipPack: true });
           return true;
         }
-        if (bot.powerUps.length >= 3) {
-          // Only replace if best is RARE and bot holds a COMMON
+        const maxSlots = getMaxPowerUpSlots(state, bot);
+        if (bot.powerUps.length >= maxSlots) {
           const commonSlot = bot.powerUps.find(
             (id) => POWER_UP_METADATA[id].rarity === 'COMMON'
           );
@@ -180,6 +246,10 @@ export function runBotStep(state: ServerGameState): boolean {
         submitChoice(state, bot.id, { replacePowerUpId: bot.powerUps[0] });
         return true;
       }
+      case 'FORTIFY_EXILE_PICK': {
+        submitChoice(state, bot.id, { replacePowerUpId: bot.powerUps[0] });
+        return true;
+      }
     }
   }
 
@@ -188,6 +258,17 @@ export function runBotStep(state: ServerGameState): boolean {
     const activeId = getActivePlayerId(state);
     const bot = getPlayer(state, activeId);
     if (!bot || !bot.isBot || !bot.alive) return false;
+
+    // Prioritize clearing an attached TIME_BOMB (works even while BLOCKED!)
+    if (bot.attachedTimeBomb && bot.attachedTimeBomb.ticksRemaining <= 2) {
+      const counterCard =
+        bot.hand.find((c) => c.type === 'DEFUSE') ??
+        bot.hand.find((c) => c.type === 'TIME_BOMB') ??
+        bot.hand.find((c) => c.type === 'BOMB');
+      if (counterCard && counterAttachedTimeBomb(state, bot.id, counterCard.id).ok) {
+        return true;
+      }
+    }
 
     // Respect OVERCLOCK 2-proactive-play limit cleanly without stalling
     if (hasPowerUp(state, bot, 'OVERCLOCK') && bot.proactivePlaysThisTurn >= 2) {
@@ -207,7 +288,12 @@ export function runBotStep(state: ServerGameState): boolean {
     const playable = bot.hand.filter((c) => {
       if (c.type === 'DEFUSE' || c.type === 'MIRROR') return false;
       if (c.type === 'DISABLE' && !bot.blocked && !bot.skipDraw) return false;
-      if (c.type === 'JUNKYARD' && state.discardPile.length === 0) return false;
+      if (
+        (c.type === 'JUNKYARD' || c.type === 'SALVAGE') &&
+        state.discardPile.length === 0
+      ) {
+        return false;
+      }
       if (!isChaosMode(state) && isBoosterCardType(c.type)) return false;
       if (
         c.type === 'POWER_SIPHON' &&
@@ -234,6 +320,7 @@ export function runBotStep(state: ServerGameState): boolean {
     if (playable.length > 0 && Math.random() < 0.7) {
       const preferred =
         playable.find((c) => c.type === 'BOMB') ??
+        playable.find((c) => c.type === 'TIME_BOMB') ??
         playable.find((c) => c.type === 'MEGA_PACK' || c.type === 'POWER_UP') ??
         playable[Math.floor(Math.random() * playable.length)];
       if (playCard(state, bot.id, preferred.id).ok) {

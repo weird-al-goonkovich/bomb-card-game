@@ -35,7 +35,7 @@ export const CompendiumModal: React.FC<CompendiumModalProps> = ({ onClose }) => 
               BOMB! CARD COMPENDIUM (3X PIXEL SHOWCASE)
             </h2>
             <div className="mt-1 font-retro text-lg text-slate-300">
-              23 MAIN-DECK CARDS &amp; 24 UNIQUE CHAOS POWER-UPS (71X95 / 142X190 / 213X285)
+              {ALL_CARD_TYPES.length} MAIN-DECK CARDS &amp; {ALL_POWER_UP_IDS.length} UNIQUE CHAOS POWER-UPS (71X95 / 142X190 / 213X285)
             </div>
           </div>
           <button
@@ -58,7 +58,7 @@ export const CompendiumModal: React.FC<CompendiumModalProps> = ({ onClose }) => 
                 : 'bg-[#101016] text-slate-400'
             }`}
           >
-            MAIN CARDS (23)
+            MAIN CARDS ({ALL_CARD_TYPES.length})
           </button>
           <button
             type="button"
@@ -69,7 +69,7 @@ export const CompendiumModal: React.FC<CompendiumModalProps> = ({ onClose }) => 
                 : 'bg-[#101016] text-slate-400'
             }`}
           >
-            POWER-UPS (24)
+            POWER-UPS ({ALL_POWER_UP_IDS.length})
           </button>
         </div>
 

@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  ALL_POWER_UP_IDS,
   CARD_METADATA,
   GROUP_LABELS,
   POWER_UP_METADATA,
   RARITY_COLORS,
+  getRootThreat,
   type CardInstance,
   type ChoiceSubmissionPayload,
   type PlayerPublicView,
+  type PowerUpId,
   type SanitizedGameState,
 } from '@bomb/shared';
 import { CardArtwork, SpriteImage } from './CardArtwork';
@@ -33,6 +36,8 @@ interface GameTableProps {
   bombImpactActive: boolean;
   onPlayCard: (cardId: string, targetId?: string) => void;
   onReactCard: (cardId: string) => void;
+  onCounterTimeBomb: (cardId: string) => void;
+  onActivatePowerUp: (powerUpId: PowerUpId) => void;
   onAcceptReaction: () => void;
   onSubmitChoice: (payload: ChoiceSubmissionPayload) => void;
   onReorderPowerUps: (fromIndex: number, toIndex: number) => void;
@@ -61,6 +66,8 @@ export const GameTable: React.FC<GameTableProps> = ({
   bombImpactActive,
   onPlayCard,
   onReactCard,
+  onCounterTimeBomb,
+  onActivatePowerUp,
   onAcceptReaction,
   onSubmitChoice,
   onReorderPowerUps,
@@ -77,6 +84,8 @@ export const GameTable: React.FC<GameTableProps> = ({
   const [shockwaveKey, setShockwaveKey] = useState(0);
   const [showLog, setShowLog] = useState(false);
   const [showExiledModal, setShowExiledModal] = useState(false);
+  const [wireCutterPickedIds, setWireCutterPickedIds] = useState<string[]>([]);
+  const [timeThiefSourceId, setTimeThiefSourceId] = useState<string | null>(null);
   const [muted, setMuted] = useState(() => audioEngine.isMuted());
   const [nowMs, setNowMs] = useState(Date.now());
 
@@ -199,23 +208,43 @@ export const GameTable: React.FC<GameTableProps> = ({
       !gameState.reactionAcceptedIds.includes(gameState.myId)
   );
 
+  const rootThreat = useMemo(
+    () => getRootThreat(gameState.actionStack),
+    [gameState.actionStack]
+  );
+
   const getCardPlayability = (
     card: CardInstance
   ): { playable: boolean; reason?: string } => {
     if (!me?.alive) return { playable: false, reason: 'ELIMINATED' };
 
     if (gameState.phase === 'REACTION_PHASE' && topStack) {
-      if (topStack.card.type === 'BOMB') {
+      // Mirrored-Bomb compatible check using getRootThreat
+      if (rootThreat?.card.type === 'BOMB') {
         if (topStack.targetId !== gameState.myId) {
           return { playable: false, reason: 'ONLY BOMB TARGET CAN REACT' };
         }
-        if (card.type === 'DEFUSE' || card.type === 'BOMB') {
-          return { playable: true };
-        }
-        if (card.type === 'MIRROR' && topStack.source === 'PLAY') {
+        if (
+          card.type === 'DEFUSE' ||
+          card.type === 'BOMB' ||
+          card.type === 'MIRROR'
+        ) {
           return { playable: true };
         }
         return { playable: false, reason: 'USE DEFUSE, MIRROR, OR BOMB' };
+      }
+      if (rootThreat?.card.type === 'TIME_BOMB') {
+        if (topStack.targetId !== gameState.myId) {
+          return { playable: false, reason: 'ONLY TIME BOMB TARGET CAN REACT' };
+        }
+        if (
+          card.type === 'DEFUSE' ||
+          card.type === 'BOMB' ||
+          card.type === 'TIME_BOMB'
+        ) {
+          return { playable: true };
+        }
+        return { playable: false, reason: 'USE DEFUSE, BOMB, OR TIME BOMB' };
       }
       if (card.type === 'DISABLE' && topStack.actorId !== gameState.myId) {
         return { playable: true };
@@ -258,11 +287,14 @@ export const GameTable: React.FC<GameTableProps> = ({
       if ((me.bypassRemaining ?? 0) > 0) return { playable: true };
       return {
         playable: false,
-        reason: 'BLOCKED - CANNOT INITIATE PLAYS; REACTIONS STILL ALLOWED',
+        reason: 'BLOCKED - CANNOT INITIATE PLAYS; REACTIONS & TIME BOMB COUNTERS STILL ALLOWED',
       };
     }
 
-    if (card.type === 'JUNKYARD' && gameState.discardCount === 0) {
+    if (
+      (card.type === 'JUNKYARD' || card.type === 'SALVAGE') &&
+      gameState.discardCount === 0
+    ) {
       return { playable: false, reason: 'DISCARD PILE IS EMPTY' };
     }
 
@@ -338,6 +370,14 @@ export const GameTable: React.FC<GameTableProps> = ({
   const quickMirror = gameState.myHand.find((c) => c.type === 'MIRROR');
   const quickDisable = gameState.myHand.find((c) => c.type === 'DISABLE');
   const quickBomb = gameState.myHand.find((c) => c.type === 'BOMB');
+  const quickTimeBomb = gameState.myHand.find((c) => c.type === 'TIME_BOMB');
+  const attachedCounterCard =
+    selectedCard &&
+    (selectedCard.type === 'DEFUSE' ||
+      selectedCard.type === 'BOMB' ||
+      selectedCard.type === 'TIME_BOMB')
+      ? selectedCard
+      : quickDefuse ?? quickTimeBomb ?? quickBomb ?? null;
 
   const reactionPct = useMemo(() => {
     if (!gameState.reactionDeadline) return 0;
@@ -408,7 +448,7 @@ export const GameTable: React.FC<GameTableProps> = ({
         <div className="flex items-center gap-2.5">
           <CardArtwork type="BOMB" size={32} />
           <span className="font-pixel text-xs text-[#FF2A55] sm:text-sm">
-            BOMB! v3
+            BOMB!
           </span>
           <span className="border-2 border-[#2B2B3D] bg-[#09090D] px-2 py-0.5 font-pixel text-[8px] text-[#39FF14]">
             {gameState.roomCode}
@@ -416,6 +456,7 @@ export const GameTable: React.FC<GameTableProps> = ({
           <span className="border-2 border-[#FFD700]/60 bg-[#1B1404] px-2 py-0.5 font-pixel text-[8px] text-[#FFD700]">
             {gameState.settings.gameMode}
           </span>
+          <span className="font-pixel text-[10px] text-slate-500/75">v4.0</span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -576,12 +617,27 @@ export const GameTable: React.FC<GameTableProps> = ({
                     SKIPPED
                   </span>
                 )}
+                {opp.attachedTimeBomb && (
+                  <span className="animate-pulse bg-[#FF5500] px-1.5 py-0.5 font-pixel text-[6px] text-white">
+                    TIME BOMB: {opp.attachedTimeBomb.ticksRemaining}
+                  </span>
+                )}
+                {opp.smokeScreened && (
+                  <span className="bg-[#64748B] px-1.5 py-0.5 font-pixel text-[6px] text-white">
+                    SMOKE
+                  </span>
+                )}
+                {opp.minimalistShield && (
+                  <span className="bg-[#00F0FF] px-1.5 py-0.5 font-pixel text-[6px] text-black">
+                    SHIELD
+                  </span>
+                )}
               </div>
 
-              {/* Opponent 3-Slot Compact Power-Up Tray */}
+              {/* Opponent 3-or-4 Slot Compact Power-Up Tray */}
               {isChaos && opp.alive && (
                 <div className="flex items-center gap-1 border-t border-[#232333] pt-1.5">
-                  {[0, 1, 2].map((slot) => {
+                  {Array.from({ length: opp.maxPowerUpSlots || 3 }).map((_, slot) => {
                     const pid = opp.powerUps[slot];
                     if (!pid) {
                       return (
@@ -716,7 +772,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                     height={95}
                   />
                   <span className="absolute -bottom-0 left-1/2 -translate-x-1/2 border-2 border-[#FFD700] bg-[#09090D] px-1.5 py-0.5 font-pixel text-[7px] text-[#FFD700]">
-                    {gameState.powerUpPileCount}/24
+                    {gameState.powerUpPileCount}/{ALL_POWER_UP_IDS.length}
                   </span>
                 </div>
                 <button
@@ -789,6 +845,11 @@ export const GameTable: React.FC<GameTableProps> = ({
                 {gameState.turnDirection === 1 ? 'CW >>' : '<< CCW'}
               </span>
             </div>
+            {gameState.cardCounterInfo && (
+              <div className="border border-[#00F0FF] bg-[#081A22] px-2 py-0.5 font-pixel text-[7px] text-[#00F0FF]">
+                DECK: B:{gameState.cardCounterInfo.bombs} TB:{gameState.cardCounterInfo.timeBombs} DEF:{gameState.cardCounterInfo.defuses}
+              </div>
+            )}
           </div>
         </div>
 
@@ -877,6 +938,31 @@ export const GameTable: React.FC<GameTableProps> = ({
                     className="pixel-btn bg-[#2B0712] px-3 py-2 text-[9px] text-[#FF2A55]"
                   >
                     COUNTER BOMB
+                  </button>
+                )}
+              {canIReact &&
+                quickTimeBomb &&
+                getCardPlayability(quickTimeBomb).playable && (
+                  <button
+                    type="button"
+                    onClick={() => executeDropOrPlay(quickTimeBomb)}
+                    className="pixel-btn bg-[#2B1205] px-3 py-2 text-[9px] text-[#FF5500]"
+                  >
+                    PASS TIME BOMB
+                  </button>
+                )}
+              {canIReact &&
+                me?.wireCutterAvailable &&
+                (rootThreat?.card.type === 'BOMB' ||
+                  rootThreat?.card.type === 'TIME_BOMB') &&
+                topStack.targetId === gameState.myId &&
+                gameState.myHand.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => onActivatePowerUp('WIRE_CUTTER')}
+                    className="pixel-btn bg-[#0B2412] px-3 py-2 text-[9px] text-[#39FF14]"
+                  >
+                    WIRE CUTTER (2 CARDS)
                   </button>
                 )}
               {isEligibleAcceptor && (
@@ -972,7 +1058,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                   {me?.name ?? 'YOU'}
                 </span>
               </div>
-              <div className="flex gap-1">
+              <div className="flex flex-wrap gap-1">
                 {me?.blocked && (
                   <span className="bg-[#FF9900] px-1.5 py-0.5 font-pixel text-[6px] text-black">
                     BLOCKED
@@ -981,6 +1067,21 @@ export const GameTable: React.FC<GameTableProps> = ({
                 {me?.skipDraw && (
                   <span className="bg-[#00F0FF] px-1.5 py-0.5 font-pixel text-[6px] text-black">
                     SKIP
+                  </span>
+                )}
+                {me?.attachedTimeBomb && (
+                  <span className="animate-pulse bg-[#FF5500] px-1.5 py-0.5 font-pixel text-[6px] text-white">
+                    TIME BOMB: {me.attachedTimeBomb.ticksRemaining}
+                  </span>
+                )}
+                {me?.smokeScreened && (
+                  <span className="bg-[#64748B] px-1.5 py-0.5 font-pixel text-[6px] text-white">
+                    SMOKE
+                  </span>
+                )}
+                {me?.minimalistShield && (
+                  <span className="bg-[#00F0FF] px-1.5 py-0.5 font-pixel text-[6px] text-black">
+                    SHIELD
                   </span>
                 )}
               </div>
@@ -1000,15 +1101,21 @@ export const GameTable: React.FC<GameTableProps> = ({
             {isChaos && (
               <div className="space-y-1">
                 <div className="flex items-center justify-between font-pixel text-[7px] text-[#FFD700]">
-                  <span>POWER-UPS ({me?.powerUps.length ?? 0}/3)</span>
+                  <span>
+                    POWER-UPS ({me?.powerUps.length ?? 0}/{me?.maxPowerUpSlots ?? 3})
+                  </span>
                   {gameState.bombRadarAlert && (
                     <span className="animate-pulse bg-gradient-to-r from-[#FFD700] to-[#FF2A55] bg-clip-text text-transparent">
                       BOMB ON TOP - READY TO DRAW
                     </span>
                   )}
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {[0, 1, 2].map((slot) => {
+                <div
+                  className={`grid gap-1.5 ${
+                    (me?.maxPowerUpSlots ?? 3) >= 4 ? 'grid-cols-4' : 'grid-cols-3'
+                  }`}
+                >
+                  {Array.from({ length: me?.maxPowerUpSlots ?? 3 }).map((_, slot) => {
                     const pid = me?.powerUps[slot];
                     if (!pid) {
                       return (
@@ -1085,6 +1192,15 @@ export const GameTable: React.FC<GameTableProps> = ({
                           </div>
                         )}
                         <PowerUpArtwork id={pid} size={62} />
+                        {pm.isActive && (
+                          <button
+                            type="button"
+                            onClick={() => onActivatePowerUp(pid)}
+                            className="mt-0.5 w-full border border-[#39FF14] bg-[#0B2412] px-1 py-0.5 font-pixel text-[5px] text-[#39FF14] hover:brightness-125"
+                          >
+                            ACTIVATE
+                          </button>
+                        )}
                         <div className="mt-0.5 flex w-full items-center justify-between">
                           <button
                             type="button"
@@ -1172,8 +1288,26 @@ export const GameTable: React.FC<GameTableProps> = ({
             )}
           </div>
 
-          {/* Bottom-Right: END TURN Button */}
+          {/* Bottom-Right: COUNTER TIME BOMB + END TURN Buttons */}
           <div className="flex flex-col items-stretch justify-end gap-2 lg:col-span-2">
+            {isMyTurn && me?.attachedTimeBomb && (
+              <button
+                type="button"
+                disabled={!attachedCounterCard}
+                onClick={() => {
+                  if (attachedCounterCard) {
+                    triggerCardSfx(attachedCounterCard, true);
+                    onCounterTimeBomb(attachedCounterCard.id);
+                    setSelectedCardId(null);
+                  }
+                }}
+                className="pixel-btn animate-pulse bg-[#2B0F05] py-3 text-[8px] leading-snug text-[#FF5500]"
+              >
+                {attachedCounterCard
+                  ? `COUNTER TIME BOMB (${CARD_METADATA[attachedCounterCard.type].shortLabel})`
+                  : `TIME BOMB: ${me.attachedTimeBomb.ticksRemaining} LEFT`}
+              </button>
+            )}
             <button
               type="button"
               disabled={!isMyTurn}
@@ -1408,31 +1542,51 @@ export const GameTable: React.FC<GameTableProps> = ({
                   <h3 className="font-pixel text-xs text-[#FF9900]">
                     GRAB {gameState.pendingChoice.remainingPicks} HIDDEN CARD(S)
                     FROM {getPlayerName(gameState.pendingChoice.targetId)}
+                    {gameState.pendingChoice.bombIndices &&
+                      gameState.pendingChoice.bombIndices.length > 0 && (
+                        <span className="ml-2 text-[#FF2A55]">
+                          [MAGNETIC GLOVES ACTIVE]
+                        </span>
+                      )}
                   </h3>
                   <div className="flex flex-wrap justify-center gap-3">
                     {Array.from({
                       length: gameState.pendingChoice.targetHandCount,
-                    }).map((_, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => {
-                          audioEngine.snapPlay();
-                          onSubmitChoice({ cardIndex: idx });
-                        }}
-                        className="flex flex-col items-center gap-1 hover:-translate-y-2"
-                      >
-                        <SpriteImage
-                          name="BACK_MAIN"
-                          alt="Hidden Card"
-                          width={71}
-                          height={95}
-                        />
-                        <span className="font-pixel text-[8px] text-[#FF9900]">
-                          #{idx + 1}
-                        </span>
-                      </button>
-                    ))}
+                    }).map((_, idx) => {
+                      const isBombHint = Boolean(
+                        gameState.pendingChoice?.type === 'GRAB_CARD' &&
+                          gameState.pendingChoice.bombIndices?.includes(idx)
+                      );
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            audioEngine.snapPlay();
+                            onSubmitChoice({ cardIndex: idx });
+                          }}
+                          className={`flex flex-col items-center gap-1 p-1 hover:-translate-y-2 ${
+                            isBombHint
+                              ? 'animate-pulse border-2 border-[#FF2A55] bg-[#2B0712] shadow-[0_0_16px_rgba(255,42,85,0.75)]'
+                              : ''
+                          }`}
+                        >
+                          <SpriteImage
+                            name="BACK_MAIN"
+                            alt="Hidden Card"
+                            width={71}
+                            height={95}
+                          />
+                          <span
+                            className={`font-pixel text-[8px] ${
+                              isBombHint ? 'text-[#FF2A55]' : 'text-[#FF9900]'
+                            }`}
+                          >
+                            {isBombHint ? 'BOMB!' : `#${idx + 1}`}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1460,11 +1614,14 @@ export const GameTable: React.FC<GameTableProps> = ({
               )}
 
               {(gameState.pendingChoice.type === 'SEARCH_PICK' ||
-                gameState.pendingChoice.type === 'JUNKYARD_PICK') && (
+                gameState.pendingChoice.type === 'JUNKYARD_PICK' ||
+                gameState.pendingChoice.type === 'SALVAGE_PICK') && (
                 <div className="space-y-4">
                   <h3 className="font-pixel text-xs text-[#D946EF]">
                     {gameState.pendingChoice.type === 'SEARCH_PICK'
                       ? 'SEARCH TOP OF DECK - PICK 1 CARD (EXACT ORDER PRESERVED)'
+                      : gameState.pendingChoice.type === 'SALVAGE_PICK'
+                      ? 'SALVAGE - RECOVER 1 OF THE NEWEST DISCARDS'
                       : 'JUNKYARD - SALVAGE 1 OF THE OLDEST DISCARDS'}
                   </h3>
                   <div className="flex flex-wrap justify-center gap-3">
@@ -1478,6 +1635,175 @@ export const GameTable: React.FC<GameTableProps> = ({
                           onSubmitChoice({ cardId: c.id });
                         }}
                       />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'TIME_THIEF_PICK' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#D946EF]">
+                    TIME THIEF - TRANSFER AN ATTACHED TIME BOMB TO AN OPPONENT
+                  </h3>
+                  <div className="space-y-2">
+                    <div className="font-pixel text-[8px] text-[#FF5500]">
+                      1. SELECT SOURCE TIME BOMB:
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {gameState.pendingChoice.afflictedPlayerIds.map((sid) => {
+                        const defaultSrc =
+                          gameState.pendingChoice?.type === 'TIME_THIEF_PICK'
+                            ? gameState.pendingChoice.afflictedPlayerIds[0]
+                            : null;
+                        const activeSrc = (timeThiefSourceId ?? defaultSrc) === sid;
+                        return (
+                          <button
+                            key={sid}
+                            type="button"
+                            onClick={() => setTimeThiefSourceId(sid)}
+                            className={`pixel-btn px-3 py-2 text-[9px] ${
+                              activeSrc
+                                ? 'bg-[#2B1205] text-[#FF5500]'
+                                : 'bg-[#101016] text-slate-300'
+                            }`}
+                          >
+                            {getPlayerName(sid)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <div className="font-pixel text-[8px] text-[#00F0FF]">
+                      2. SELECT NEW TARGET:
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {gameState.pendingChoice.validTargetIds.map((tid) => (
+                        <button
+                          key={tid}
+                          type="button"
+                          onClick={() => {
+                            const src =
+                              timeThiefSourceId ??
+                              (gameState.pendingChoice?.type === 'TIME_THIEF_PICK'
+                                ? gameState.pendingChoice.afflictedPlayerIds[0]
+                                : undefined);
+                            if (src) {
+                              audioEngine.snapPlay();
+                              onSubmitChoice({
+                                sourcePlayerId: src,
+                                targetId: tid,
+                              });
+                              setTimeThiefSourceId(null);
+                            }
+                          }}
+                          className="pixel-btn bg-[#101016] p-3 text-[10px] text-[#00F0FF]"
+                        >
+                          ATTACH TO {getPlayerName(tid)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'WIRE_CUTTER_DISCARD' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#39FF14]">
+                    WIRE CUTTER - PICK {gameState.pendingChoice.requiredCount}{' '}
+                    CARDS TO DISCARD AS MAKESHIFT DEFUSE ({wireCutterPickedIds.length}/
+                    {gameState.pendingChoice.requiredCount})
+                  </h3>
+                  <div className="flex flex-wrap justify-center gap-2.5">
+                    {gameState.myHand.map((c) => {
+                      const picked = wireCutterPickedIds.includes(c.id);
+                      return (
+                        <div
+                          key={c.id}
+                          className={
+                            picked ? 'ring-4 ring-[#39FF14]' : 'opacity-85'
+                          }
+                        >
+                          <CardTile
+                            card={c}
+                            compact
+                            onSelect={() => {
+                              setWireCutterPickedIds((prev) =>
+                                prev.includes(c.id)
+                                  ? prev.filter((id) => id !== c.id)
+                                  : prev.length < 2
+                                  ? [...prev, c.id]
+                                  : prev
+                              );
+                            }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      disabled={
+                        wireCutterPickedIds.length !==
+                        gameState.pendingChoice.requiredCount
+                      }
+                      onClick={() => {
+                        audioEngine.defuseChime();
+                        onSubmitChoice({ cardIds: wireCutterPickedIds });
+                        setWireCutterPickedIds([]);
+                      }}
+                      className="pixel-btn bg-[#0B2412] px-5 py-2.5 text-[10px] text-[#39FF14]"
+                    >
+                      CONFIRM WIRE CUTTER DEFUSE
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'SLEIGHT_SWAP_PICK' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#D946EF]">
+                    SLEIGHT OF HAND - SWAP 1 HAND CARD FOR TOP DISCARD (
+                    {CARD_METADATA[gameState.pendingChoice.discardTop.type].label})
+                  </h3>
+                  <div className="flex flex-wrap justify-center gap-2.5">
+                    {gameState.myHand.map((c) => (
+                      <CardTile
+                        key={c.id}
+                        card={c}
+                        compact
+                        onSelect={() => {
+                          audioEngine.snapPlay();
+                          onSubmitChoice({ cardId: c.id });
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'FORTIFY_EXILE_PICK' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#FF2A55]">
+                    FORTIFY LOST - PERMANENTLY EXILE 1 POWER-UP TO FIT 3 SLOTS
+                  </h3>
+                  <div className="flex flex-wrap gap-2.5">
+                    {(me?.powerUps ?? []).map((cid) => (
+                      <button
+                        key={cid}
+                        type="button"
+                        onClick={() => {
+                          audioEngine.exileShatter();
+                          onSubmitChoice({ replacePowerUpId: cid });
+                        }}
+                        className="flex items-center gap-2 border-2 border-[#FF2A55] bg-[#260911] px-3 py-2 text-left hover:brightness-125"
+                      >
+                        <PowerUpArtwork id={cid} size={46} />
+                        <span className="font-pixel text-[8px] text-white">
+                          EXILE {POWER_UP_METADATA[cid].name}
+                        </span>
+                      </button>
                     ))}
                   </div>
                 </div>

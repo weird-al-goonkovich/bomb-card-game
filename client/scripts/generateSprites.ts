@@ -698,6 +698,66 @@ const MAIN_CARDS: MainCardDef[] = [
     },
   },
   {
+    id: 'TIME_BOMB',
+    code: 'TB',
+    accent: '#FF5500',
+    draw: (c, r) => {
+      // Digital C4 satchel with 3-2-1 LED timer
+      c.fillRect(23, 28, 25, 36, hex('#1E293B'));
+      c.strokeRect(23, 28, 25, 36, r.bright);
+      // Straps
+      c.fillRect(23, 34, 25, 3, r.dark);
+      c.fillRect(23, 55, 25, 3, r.dark);
+      // Digital LED screen
+      c.fillRect(26, 39, 19, 13, hex('#0A0810'));
+      c.strokeRect(26, 39, 19, 13, r.rim);
+      c.drawText3x5(29, 43, '0:03', hex('#FF2A55'));
+      // Blinking antenna & wires
+      c.line(35, 19, 35, 28, hex('#94A3B8'), 2);
+      c.fillCircle(35, 18, 3, hex('#FF2A55'));
+      c.set(34, 17, hex('#FFFFFF'));
+      c.line(25, 64, 29, 71, hex('#00F0FF'), 2);
+      c.line(45, 64, 41, 71, hex('#FFD700'), 2);
+    },
+  },
+  {
+    id: 'BURN',
+    code: 'BN',
+    accent: '#FF9900',
+    draw: (c, r) => {
+      // Scorching twin flames consuming a card
+      c.fillRect(27, 46, 17, 24, hex('#1E1B2E'));
+      c.strokeRect(27, 46, 17, 24, hex('#94A3B8'));
+      // Outer flame
+      c.fillPolygon([[35, 18], [47, 42], [44, 62], [35, 68], [26, 62], [23, 42]], hex('#FF5500'));
+      // Mid flame
+      c.fillPolygon([[35, 26], [43, 45], [40, 59], [35, 63], [30, 59], [27, 45]], r.bright);
+      // Hot core
+      c.fillPolygon([[35, 37], [39, 50], [35, 58], [31, 50]], hex('#FFF066'));
+      // Embers
+      c.fillRect(23, 24, 2, 2, hex('#FFF066'));
+      c.fillRect(46, 28, 2, 2, hex('#FF9900'));
+      c.fillRect(25, 34, 2, 2, hex('#FF2A55'));
+    },
+  },
+  {
+    id: 'SALVAGE',
+    code: 'SV',
+    accent: '#D946EF',
+    draw: (c, r) => {
+      // Glowing magnet pulling top fresh card from discard stack
+      c.fillRect(24, 54, 23, 16, hex('#1E293B'));
+      c.strokeRect(24, 54, 23, 16, hex('#64748B'));
+      // Rising glowing card
+      c.fillRect(28, 36, 15, 20, r.dark);
+      c.strokeRect(28, 36, 15, 20, hex('#FFFFFF'));
+      c.fillRect(32, 42, 7, 8, r.bright);
+      // Upward retrieval beams
+      c.fillPolygon([[35, 19], [43, 30], [27, 30]], r.rim);
+      c.fillRect(33, 28, 5, 8, r.spec);
+    },
+  },
+  {
     id: 'DRAW',
     code: '+1',
     accent: '#39FF14',
@@ -1169,6 +1229,255 @@ const POWER_UPS: PowerUpDef[] = [
       c.fillRect(53, 42, 8, 5, r.bright);
     },
   },
+  // ==================== 25 NEW v4.0 POWER-UPS (#25-#49) ====================
+  {
+    id: 'CHRONO_LOCK', rarity: 'RARE', accent: '#00F0FF', badge: 'CHRN',
+    draw: (c, r) => {
+      c.fillCircle(35, 44, 18, r.dark);
+      c.strokeCircle(35, 44, 18, r.bright);
+      c.strokeCircle(35, 44, 14, hex('#FFFFFF'));
+      c.line(35, 44, 35, 32, r.spec, 3);
+      c.line(35, 44, 45, 44, hex('#FFD700'), 2);
+      c.fillRect(31, 20, 9, 5, r.bright);
+    },
+  },
+  {
+    id: 'SHORT_WICK', rarity: 'UNCOMMON', accent: '#FF5500', badge: 'WICK',
+    draw: (c, r) => {
+      c.fillCircle(35, 50, 14, hex('#1E293B'));
+      c.strokeCircle(35, 50, 14, r.bright);
+      c.line(35, 36, 42, 24, hex('#F8FAFC'), 3);
+      c.fillCircle(44, 22, 6, hex('#FF2A55'));
+      c.fillCircle(44, 22, 3, hex('#FFF066'));
+      c.drawText3x5(31, 48, '02', hex('#FF5500'));
+    },
+  },
+  {
+    id: 'STASIS_FIELD', rarity: 'RARE', accent: '#38BDF8', badge: 'STAS',
+    draw: (c, r) => {
+      c.fillPolygon([[35, 18], [54, 32], [54, 56], [35, 70], [16, 56], [16, 32]], r.deep);
+      c.strokeCircle(35, 44, 16, r.bright);
+      c.line(23, 44, 47, 44, hex('#FFFFFF'), 2);
+      c.line(35, 32, 35, 56, hex('#FFFFFF'), 2);
+      c.fillCircle(35, 44, 5, r.spec);
+    },
+  },
+  {
+    id: 'TIME_THIEF', rarity: 'RARE', accent: '#D946EF', badge: 'THIF',
+    draw: (c, r) => {
+      c.fillPolygon([[20, 22], [50, 22], [35, 44]], r.bright);
+      c.fillPolygon([[20, 66], [50, 66], [35, 44]], r.dark);
+      c.fillRect(18, 20, 34, 4, hex('#FFFFFF'));
+      c.fillRect(18, 64, 34, 4, hex('#FFFFFF'));
+      c.fillCircle(35, 44, 4, hex('#FF5500'));
+    },
+  },
+  {
+    id: 'ADRENALINE', rarity: 'COMMON', accent: '#39FF14', badge: 'ADRN',
+    draw: (c, r) => {
+      c.line(18, 56, 52, 24, r.bright, 6);
+      c.line(22, 52, 48, 28, hex('#FFFFFF'), 2);
+      c.fillRect(46, 20, 10, 6, hex('#FF2A55'));
+      c.line(14, 60, 22, 52, hex('#94A3B8'), 2);
+    },
+  },
+  {
+    id: 'PARADOX', rarity: 'UNCOMMON', accent: '#A855F7', badge: 'PRDX',
+    draw: (c, r) => {
+      c.strokeCircle(27, 44, 11, r.bright);
+      c.strokeCircle(43, 44, 11, hex('#00F0FF'));
+      c.fillCircle(35, 44, 5, hex('#FFFFFF'));
+    },
+  },
+  {
+    id: 'BOMB_FACTORY', rarity: 'RARE', accent: '#FF2A55', badge: 'FACT',
+    draw: (c, r) => {
+      c.fillRect(16, 40, 38, 24, hex('#334155'));
+      c.strokeRect(16, 40, 38, 24, r.bright);
+      c.fillRect(20, 22, 9, 18, hex('#475569'));
+      c.fillRect(33, 26, 9, 14, hex('#475569'));
+      c.fillCircle(24, 18, 4, r.bright);
+      c.fillCircle(35, 52, 7, hex('#FF2A55'));
+      c.fillCircle(35, 52, 3, hex('#FFF066'));
+    },
+  },
+  {
+    id: 'DEMOLITIONIST', rarity: 'RARE', accent: '#FF5500', badge: 'DEMO',
+    draw: (c, r) => {
+      c.fillCircle(35, 46, 16, r.dark);
+      c.strokeCircle(35, 46, 16, r.bright);
+      c.line(23, 34, 47, 58, hex('#FF2A55'), 4);
+      c.line(47, 34, 23, 58, hex('#FF2A55'), 4);
+      c.fillCircle(35, 46, 5, hex('#FFF066'));
+    },
+  },
+  {
+    id: 'BLAST_SHIELD', rarity: 'UNCOMMON', accent: '#00F0FF', badge: 'BSHD',
+    draw: (c, r) => {
+      c.fillPolygon([[18, 22], [52, 22], [50, 50], [35, 68], [20, 50]], r.dark);
+      c.fillPolygon([[23, 27], [47, 27], [45, 48], [35, 61], [25, 48]], r.bright);
+      c.fillCircle(35, 43, 6, hex('#FFFFFF'));
+    },
+  },
+  {
+    id: 'DOUBLE_BARREL', rarity: 'RARE', accent: '#FF2A55', badge: '2BRL',
+    draw: (c, r) => {
+      c.fillCircle(25, 46, 11, hex('#1E293B'));
+      c.strokeCircle(25, 46, 11, r.bright);
+      c.fillCircle(45, 46, 11, hex('#1E293B'));
+      c.strokeCircle(45, 46, 11, r.bright);
+      c.fillCircle(25, 46, 5, hex('#FF5500'));
+      c.fillCircle(45, 46, 5, hex('#FF5500'));
+      c.fillRect(20, 26, 30, 6, hex('#94A3B8'));
+    },
+  },
+  {
+    id: 'VOLATILE_CORE', rarity: 'UNCOMMON', accent: '#FF9900', badge: 'VOLT',
+    draw: (c, r) => {
+      c.fillCircle(35, 44, 15, r.dark);
+      c.strokeCircle(35, 44, 18, r.bright);
+      c.fillCircle(35, 44, 8, hex('#FFF066'));
+      c.fillRect(33, 18, 4, 8, hex('#FF2A55'));
+      c.fillRect(33, 62, 4, 8, hex('#FF2A55'));
+      c.fillRect(10, 42, 8, 4, hex('#FF2A55'));
+      c.fillRect(52, 42, 8, 4, hex('#FF2A55'));
+    },
+  },
+  {
+    id: 'WIRE_CUTTER', rarity: 'UNCOMMON', accent: '#39FF14', badge: 'WIRE',
+    draw: (c, r) => {
+      c.line(22, 62, 44, 24, r.bright, 4);
+      c.line(48, 62, 26, 24, r.rim, 4);
+      c.fillCircle(35, 44, 5, hex('#FFFFFF'));
+      c.line(18, 28, 52, 28, hex('#FF2A55'), 2);
+    },
+  },
+  {
+    id: 'INSURANCE', rarity: 'COMMON', accent: '#38BDF8', badge: 'INSR',
+    draw: (c, r) => {
+      c.fillRect(21, 22, 29, 44, hex('#1E293B'));
+      c.strokeRect(21, 22, 29, 44, r.bright);
+      c.fillRect(26, 30, 19, 4, r.spec);
+      c.fillRect(26, 38, 19, 4, r.rim);
+      c.fillCircle(42, 54, 7, hex('#FFD700'));
+    },
+  },
+  {
+    id: 'BOUNTY_HUNTER', rarity: 'UNCOMMON', accent: '#FFD700', badge: 'BNTY',
+    draw: (c, r) => {
+      c.strokeCircle(35, 44, 16, r.bright);
+      c.strokeCircle(35, 44, 9, hex('#FF2A55'));
+      c.line(35, 22, 35, 66, r.rim, 2);
+      c.line(13, 44, 57, 44, r.rim, 2);
+      c.fillCircle(35, 44, 3, hex('#FFFFFF'));
+    },
+  },
+  {
+    id: 'MAGNETIC_GLOVES', rarity: 'UNCOMMON', accent: '#FF2A55', badge: 'MGLV',
+    draw: (c, r) => {
+      c.fillRect(20, 26, 8, 28, r.bright);
+      c.fillRect(42, 26, 8, 28, hex('#00F0FF'));
+      c.fillRect(20, 50, 30, 10, hex('#475569'));
+      c.fillRect(20, 22, 8, 6, hex('#FFFFFF'));
+      c.fillRect(42, 22, 8, 6, hex('#FFFFFF'));
+    },
+  },
+  {
+    id: 'SABOTEUR', rarity: 'COMMON', accent: '#FF9900', badge: 'SABO',
+    draw: (c, r) => {
+      c.line(20, 60, 50, 26, r.bright, 6);
+      c.fillCircle(49, 27, 8, r.rim);
+      c.fillCircle(49, 27, 4, hex('#0D0D14'));
+      c.fillRect(16, 56, 10, 8, hex('#94A3B8'));
+    },
+  },
+  {
+    id: 'SMOKE_SCREEN', rarity: 'COMMON', accent: '#94A3B8', badge: 'SMOK',
+    draw: (c, r) => {
+      c.fillCircle(26, 48, 11, r.dark);
+      c.fillCircle(44, 48, 11, r.dark);
+      c.fillCircle(35, 38, 13, r.bright);
+      c.fillCircle(35, 46, 9, hex('#E2E8F0'));
+    },
+  },
+  {
+    id: 'HASTE_BOOTS', rarity: 'COMMON', accent: '#39FF14', badge: 'HAST',
+    draw: (c, r) => {
+      c.fillRect(22, 28, 16, 26, r.dark);
+      c.fillRect(22, 48, 28, 12, r.bright);
+      c.strokeRect(22, 28, 16, 26, r.spec);
+      c.fillPolygon([[14, 34], [22, 30], [22, 42]], hex('#FFF066'));
+    },
+  },
+  {
+    id: 'LUCKY_SEVEN', rarity: 'COMMON', accent: '#FFD700', badge: 'LKY7',
+    draw: (c, r) => {
+      c.fillRect(19, 22, 33, 44, hex('#1E1B2E'));
+      c.strokeRect(19, 22, 33, 44, r.bright);
+      c.fillRect(25, 29, 21, 6, hex('#FFF066'));
+      c.line(43, 33, 30, 58, hex('#FFF066'), 5);
+    },
+  },
+  {
+    id: 'MINIMALIST', rarity: 'RARE', accent: '#F8FAFC', badge: 'MINI',
+    draw: (c, r) => {
+      c.strokeRect(22, 24, 27, 40, hex('#FFFFFF'));
+      c.fillPolygon([[35, 30], [45, 44], [35, 58], [25, 44]], hex('#00F0FF'));
+      c.fillCircle(35, 44, 4, hex('#FFFFFF'));
+    },
+  },
+  {
+    id: 'CARD_COUNTER', rarity: 'UNCOMMON', accent: '#00F0FF', badge: 'CCNT',
+    draw: (c, r) => {
+      c.fillRect(16, 34, 17, 14, r.dark);
+      c.fillRect(38, 34, 17, 14, r.dark);
+      c.strokeRect(16, 34, 17, 14, r.bright);
+      c.strokeRect(38, 34, 17, 14, r.bright);
+      c.fillRect(33, 39, 5, 4, hex('#FFFFFF'));
+      c.fillRect(21, 39, 7, 4, hex('#39FF14'));
+      c.fillRect(43, 39, 7, 4, hex('#FF2A55'));
+    },
+  },
+  {
+    id: 'SLEIGHT_OF_HAND', rarity: 'UNCOMMON', accent: '#D946EF', badge: 'SLGT',
+    draw: (c, r) => {
+      c.fillRect(18, 24, 16, 24, r.dark);
+      c.strokeRect(18, 24, 16, 24, r.bright);
+      c.fillRect(36, 40, 16, 24, hex('#1E293B'));
+      c.strokeRect(36, 40, 16, 24, hex('#FFFFFF'));
+      c.line(35, 28, 48, 36, hex('#FFF066'), 2);
+      c.line(22, 52, 35, 60, hex('#00F0FF'), 2);
+    },
+  },
+  {
+    id: 'ECHO_CHAMBER', rarity: 'RARE', accent: '#38BDF8', badge: 'ECHO',
+    draw: (c, r) => {
+      c.strokeCircle(35, 44, 20, r.dark);
+      c.strokeCircle(35, 44, 14, r.bright);
+      c.strokeCircle(35, 44, 8, hex('#FFFFFF'));
+      c.fillCircle(35, 44, 4, hex('#D946EF'));
+    },
+  },
+  {
+    id: 'RECYCLER', rarity: 'COMMON', accent: '#39FF14', badge: 'RECY',
+    draw: (c, r) => {
+      c.strokeCircle(35, 44, 15, r.bright);
+      c.fillPolygon([[35, 22], [43, 32], [27, 32]], r.spec);
+      c.fillPolygon([[50, 52], [40, 58], [40, 44]], r.rim);
+      c.fillPolygon([[20, 52], [30, 58], [30, 44]], r.rim);
+    },
+  },
+  {
+    id: 'FORTIFY', rarity: 'RARE', accent: '#FFD700', badge: 'FORT',
+    draw: (c, r) => {
+      c.fillRect(18, 32, 35, 32, r.dark);
+      c.strokeRect(18, 32, 35, 32, r.bright);
+      c.fillRect(18, 24, 8, 8, r.bright);
+      c.fillRect(31, 24, 9, 8, r.bright);
+      c.fillRect(45, 24, 8, 8, r.bright);
+      c.drawText3x5(30, 46, '+1', hex('#FFFFFF'));
+    },
+  },
 ];
 
 // ==================== CARD BACKS & BOOSTER WRAPPERS ====================
@@ -1312,7 +1621,7 @@ function main() {
   }
 
   console.log(
-    `[OK] Generated & verified ${verified} sprites (23 main cards, 24 Power-Ups, 10 backs/packs) at 71x95 (1x) and 142x190 (2x) [inner frame 33x69].`
+    `[OK] Generated & verified ${verified} sprites (${MAIN_CARDS.length} main cards, ${POWER_UPS.length} Power-Ups, ${extras.length} backs/packs) at 71x95 (1x) and 142x190 (2x) [inner frame 33x69].`
   );
 }
 

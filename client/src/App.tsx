@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ALL_CARD_TYPES,
+  ALL_POWER_UP_IDS,
   validateDeckConfig,
   type ChoiceSubmissionPayload,
   type DeckConfig,
+  type PowerUpId,
   type RoomSettings,
   type SanitizedGameState,
 } from '@bomb/shared';
@@ -285,16 +288,16 @@ export default function App() {
         {compendiumOverlay}
 
         <div className="pixel-panel relative z-10 w-full max-w-lg p-6">
+          <div className="pointer-events-none fixed bottom-2 right-3 z-20 font-pixel text-[10px] text-slate-500/75">
+            v4.0
+          </div>
           <div className="flex items-center justify-between border-b-2 border-[#2B2B3D] pb-4">
             <div className="flex items-center gap-3">
               <CardArtwork type="BOMB" size={56} />
               <div>
                 <h1 className="font-pixel text-2xl tracking-wider text-[#FF2A55] drop-shadow-[0_0_12px_rgba(255,42,85,0.65)]">
-                  BOMB! v3.0
+                  BOMB!
                 </h1>
-                <div className="font-pixel text-[8px] text-[#FFD700]">
-                  BALATRO PIXEL EDITION
-                </div>
               </div>
             </div>
             <div className="flex gap-1.5">
@@ -387,7 +390,7 @@ export default function App() {
               onClick={() => setShowCompendium(true)}
               className="pixel-btn w-full bg-[#1C1404] py-2.5 text-[10px] text-[#FFD700]"
             >
-              CARD COMPENDIUM (23 CARDS + 24 POWER-UPS)
+              CARD COMPENDIUM ({ALL_CARD_TYPES.length} CARDS + {ALL_POWER_UP_IDS.length} POWER-UPS)
             </button>
           </div>
 
@@ -618,7 +621,7 @@ export default function App() {
                         CLASSIC MODE
                       </div>
                       <div className="mt-1 font-retro text-lg text-slate-300">
-                        PURE 19-CARD CORE BOMB! RULES. NO BOOSTERS OR POWER-UPS.
+                        PURE 22-CARD CORE BOMB! RULES (INCLUDES TIME BOMB, BURN &amp; SALVAGE). NO BOOSTERS.
                       </div>
                     </button>
 
@@ -636,7 +639,7 @@ export default function App() {
                         CHAOS MODE
                       </div>
                       <div className="mt-1 font-retro text-lg text-slate-300">
-                        4 BOOSTER CARDS + 24 UNIQUE POWER-UPS + 3-SLOT TRAYS!
+                        4 BOOSTER CARDS + 49 UNIQUE POWER-UPS + POWER-UP TRAYS!
                       </div>
                     </button>
                   </div>
@@ -816,6 +819,16 @@ export default function App() {
         }
         onReactCard={(cardId) =>
           socketRef.current?.emit('game:react', { cardId }, (res) => {
+            if (!res?.ok && res?.error) showToast(res.error);
+          })
+        }
+        onCounterTimeBomb={(cardId) =>
+          socketRef.current?.emit('game:counterTimeBomb', { cardId }, (res) => {
+            if (!res?.ok && res?.error) showToast(res.error);
+          })
+        }
+        onActivatePowerUp={(powerUpId: PowerUpId) =>
+          socketRef.current?.emit('powerup:activate', { powerUpId }, (res) => {
             if (!res?.ok && res?.error) showToast(res.error);
           })
         }

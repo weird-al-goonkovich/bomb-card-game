@@ -1,21 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { CardInstance } from '@bomb/shared';
 import { audioEngine } from '../audio/AudioEngine';
+import { useDragContext } from '../context/DragContext';
 
 export interface DragVisualState {
   isDragging: boolean;
-  dx: number;
-  dy: number;
-  rotateZ: number;
   errorShake: boolean;
 }
 
 interface UseCardDragOptions {
-  cardId: string;
+  card: CardInstance;
   index: number;
   totalCount: number;
   playable: boolean;
   disabledReason?: string;
-  interruptKey: string; // changes on phase / activePlayerId / hand membership change
+  interruptKey: string;
   handContainerRef: React.RefObject<HTMLDivElement | null>;
   onTap: () => void;
   onDragStart?: () => void;
@@ -29,7 +28,7 @@ const DRAG_THRESHOLD_PX = 8;
 const REORDER_HYSTERESIS_PX = 20;
 
 export function useCardDrag({
-  cardId,
+  card,
   index,
   totalCount,
   playable,
@@ -43,24 +42,22 @@ export function useCardDrag({
   onInvalidDrop,
   onReorder,
 }: UseCardDragOptions) {
+  const { startPortalDrag, updatePortalPointer, endPortalDrag, activeDragId } =
+    useDragContext();
+
   const [state, setState] = useState<DragVisualState>({
     isDragging: false,
-    dx: 0,
-    dy: 0,
-    rotateZ: 0,
     errorShake: false,
   });
 
   const startPointer = useRef<{ x: number; y: number } | null>(null);
-  const lastMove = useRef<{ x: number; t: number } | null>(null);
+  const startRect = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
   const draggingRef = useRef(false);
   const pointerIdRef = useRef<number | null>(null);
   const captureElRef = useRef<HTMLDivElement | null>(null);
 
   // Static snapshot of all hand slot center X positions taken ONCE on dragStart
   const slotCentersRef = useRef<number[]>([]);
-  // Cumulative layout shift compensation when card index swaps in hand
-  const slotShiftXRef = useRef(0);
   const currentIndexRef = useRef(index);
   currentIndexRef.current = index;
 
@@ -71,36 +68,30 @@ export function useCardDrag({
           captureElRef.current.releasePointerCapture(pointerIdRef.current);
         }
       } catch {
-        // ignore if element unmounted
+        // ignore if unmounted
       }
     }
     const wasDragging = draggingRef.current;
     startPointer.current = null;
-    lastMove.current = null;
+    startRect.current = null;
     draggingRef.current = false;
     pointerIdRef.current = null;
     captureElRef.current = null;
     slotCentersRef.current = [];
-    slotShiftXRef.current = 0;
 
     if (wasDragging) {
+      endPortalDrag();
       onDragEnd?.();
     }
-    setState({
-      isDragging: false,
-      dx: 0,
-      dy: 0,
-      rotateZ: 0,
-      errorShake: false,
-    });
-  }, [onDragEnd]);
+    setState({ isDragging: false, errorShake: false });
+  }, [endPortalDrag, onDragEnd]);
 
-  // Mid-drag state interruption safety: cancel immediately if phase/turn/hand changes
+  // Mid-drag state interruption safety
   useEffect(() => {
     if (draggingRef.current) {
       cancelActiveDrag();
     }
-  }, [interruptKey, cardId, cancelActiveDrag]);
+  }, [interruptKey, card.id, cancelActiveDrag]);
 
   const snapshotSlotCenters = useCallback(() => {
     const container = handContainerRef.current;
@@ -120,16 +111,22 @@ export function useCardDrag({
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (activeDragId && activeDragId !== card.id) return;
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       pointerIdRef.current = e.pointerId;
       captureElRef.current = e.currentTarget;
       startPointer.current = { x: e.clientX, y: e.clientY };
-      lastMove.current = { x: e.clientX, t: performance.now() };
+      const r = e.currentTarget.getBoundingClientRect();
+      startRect.current = {
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+      };
       draggingRef.current = false;
-      slotShiftXRef.current = 0;
     },
-    []
+    [activeDragId, card.id]
   );
 
   const handlePointerMove = useCallback(
@@ -140,23 +137,33 @@ export function useCardDrag({
       const dist = Math.hypot(rawDx, rawDy);
 
       if (!draggingRef.current && dist >= DRAG_THRESHOLD_PX) {
+        const rect = startRect.current ?? {
+          left: e.clientX - 45,
+          top: e.clientY - 60,
+          width: 90,
+          height: 120,
+        };
+        const locked = startPortalDrag({
+          card,
+          initialX: e.clientX,
+          initialY: e.clientY,
+          offsetX: rect.width / 2,
+          offsetY: rect.height / 2,
+          width: rect.width,
+          height: rect.height,
+        });
+        if (!locked) return;
         draggingRef.current = true;
         snapshotSlotCenters();
         audioEngine.dragPickup();
         onDragStart?.();
+        setState({ isDragging: true, errorShake: false });
       }
 
       if (!draggingRef.current) return;
 
-      // Velocity-driven rotational sway (clamped -22deg..+22deg)
-      const now = performance.now();
-      let rot = 0;
-      if (lastMove.current) {
-        const dt = Math.max(8, now - lastMove.current.t);
-        const vx = ((e.clientX - lastMove.current.x) / dt) * 16;
-        rot = Math.max(-22, Math.min(22, vx * 0.75));
-      }
-      lastMove.current = { x: e.clientX, t: now };
+      // Update RAF portal target directly (zero React re-renders!)
+      updatePortalPointer(e.clientX, e.clientY);
 
       // Hand reordering with static slot midpoint snapshot + 20px hysteresis deadzone
       const centers = slotCentersRef.current;
@@ -165,8 +172,6 @@ export function useCardDrag({
         if (idx < totalCount - 1) {
           const rightMid = (centers[idx] + centers[idx + 1]) / 2;
           if (e.clientX > rightMid + REORDER_HYSTERESIS_PX) {
-            const deltaSlot = centers[idx + 1] - centers[idx];
-            slotShiftXRef.current += deltaSlot;
             onReorder(idx, idx + 1);
             currentIndexRef.current = idx + 1;
             audioEngine.reorderClick();
@@ -175,25 +180,22 @@ export function useCardDrag({
         if (idx > 0) {
           const leftMid = (centers[idx] + centers[idx - 1]) / 2;
           if (e.clientX < leftMid - REORDER_HYSTERESIS_PX) {
-            const deltaSlot = centers[idx - 1] - centers[idx];
-            slotShiftXRef.current += deltaSlot;
             onReorder(idx, idx - 1);
             currentIndexRef.current = idx - 1;
             audioEngine.reorderClick();
           }
         }
       }
-
-      // Strictly screen-space offset minus any slot swap shift so card stays 1:1 pinned under cursor!
-      setState({
-        isDragging: true,
-        dx: rawDx - slotShiftXRef.current,
-        dy: rawDy,
-        rotateZ: rot,
-        errorShake: false,
-      });
     },
-    [onDragStart, onReorder, snapshotSlotCenters, totalCount]
+    [
+      card,
+      onDragStart,
+      onReorder,
+      snapshotSlotCenters,
+      startPortalDrag,
+      totalCount,
+      updatePortalPointer,
+    ]
   );
 
   const handlePointerUp = useCallback(
@@ -213,21 +215,21 @@ export function useCardDrag({
       const wasDragging = draggingRef.current;
       const rawDy = e.clientY - startPointer.current.y;
       startPointer.current = null;
-      lastMove.current = null;
+      startRect.current = null;
       draggingRef.current = false;
       pointerIdRef.current = null;
       captureElRef.current = null;
       slotCentersRef.current = [];
-      slotShiftXRef.current = 0;
 
       if (!wasDragging) {
         onTap();
         return;
       }
 
+      endPortalDrag();
       onDragEnd?.();
 
-      // Hit-test drop zones cleanly (visual subtrees have pointer-events: none while dragging)
+      // Hit-test drop zones cleanly
       const hitElements = document.elementsFromPoint(e.clientX, e.clientY);
       let targetPlayerId: string | undefined;
       let hitPlayZone = false;
@@ -250,25 +252,13 @@ export function useCardDrag({
 
       if (hitPlayZone) {
         if (playable) {
-          setState({
-            isDragging: false,
-            dx: 0,
-            dy: 0,
-            rotateZ: 0,
-            errorShake: false,
-          });
+          setState({ isDragging: false, errorShake: false });
           onDropPlay(targetPlayerId);
           return;
         } else {
           audioEngine.snapCancel();
           onInvalidDrop(disabledReason || 'CANNOT PLAY THIS CARD RIGHT NOW');
-          setState({
-            isDragging: false,
-            dx: 0,
-            dy: 0,
-            rotateZ: 0,
-            errorShake: true,
-          });
+          setState({ isDragging: false, errorShake: true });
           setTimeout(() => {
             setState((s) => ({ ...s, errorShake: false }));
           }, 420);
@@ -276,15 +266,17 @@ export function useCardDrag({
         }
       }
 
-      setState({
-        isDragging: false,
-        dx: 0,
-        dy: 0,
-        rotateZ: 0,
-        errorShake: false,
-      });
+      setState({ isDragging: false, errorShake: false });
     },
-    [disabledReason, onDragEnd, onDropPlay, onInvalidDrop, onTap, playable]
+    [
+      disabledReason,
+      endPortalDrag,
+      onDragEnd,
+      onDropPlay,
+      onInvalidDrop,
+      onTap,
+      playable,
+    ]
   );
 
   return {

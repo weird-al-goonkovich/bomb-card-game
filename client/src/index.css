@@ -219,3 +219,20 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: #00f0ff;
 }
+
+.pixel-cursor-active,
+.pixel-cursor-active * {
+  cursor: none !important;
+}
+
+@keyframes cardErrorShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-10px); }
+  40% { transform: translateX(10px); }
+  60% { transform: translateX(-6px); }
+  80% { transform: translateX(6px); }
+}
+
+.animate-shake {
+  animation: cardErrorShake 0.36s steps(4);
+}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { getDefaultServerUrl } from '../socket';
 import { audioEngine, type MixerSettings } from '../audio/AudioEngine';
+import { useDragContext } from '../context/DragContext';
 
 interface SettingsModalProps {
   currentUrl: string;
@@ -26,6 +27,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [mixer, setMixer] = useState<MixerSettings>(() =>
     audioEngine.getSettings()
   );
+  const { pixelCursorEnabled, setPixelCursorEnabled } = useDragContext();
   const defaultUrl = getDefaultServerUrl();
 
   const updateMixer = (patch: Partial<MixerSettings>) => {
@@ -108,7 +110,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Visual Performance Toggles */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <button
               type="button"
               onClick={() => onToggleCrt(!crtEnabled)}
@@ -116,7 +118,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 crtEnabled ? 'text-[#00F0FF]' : 'text-slate-400'
               }`}
             >
-              CRT SCANLINES: {crtEnabled ? 'ON' : 'OFF'}
+              CRT: {crtEnabled ? 'ON' : 'OFF'}
             </button>
             <button
               type="button"
@@ -125,7 +127,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 lowVfx ? 'text-[#FF9900]' : 'text-[#39FF14]'
               }`}
             >
-              VFX MODE: {lowVfx ? 'LOW VFX' : 'FULL SHADER'}
+              VFX: {lowVfx ? 'LOW' : 'FULL'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPixelCursorEnabled(!pixelCursorEnabled)}
+              className={`pixel-btn bg-[#101016] px-3 py-2 text-[9px] ${
+                pixelCursorEnabled ? 'text-[#FFD700]' : 'text-slate-400'
+              }`}
+            >
+              GLOVE: {pixelCursorEnabled ? 'ON' : 'OFF'}
             </button>
           </div>
 
