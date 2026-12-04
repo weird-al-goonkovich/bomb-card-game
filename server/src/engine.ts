@@ -1635,16 +1635,41 @@ export function reactCard(
   const top = state.actionStack[state.actionStack.length - 1];
   const root = getRootThreat(state.actionStack);
 
-  // Case 1: Top of stack is TIME_BOMB (counterable ONLY by DEFUSE, BOMB, or TIME_BOMB — never MIRROR or DISABLE)
+  // Case 1: Top of stack is TIME_BOMB (counterable by DEFUSE, MIRROR, BOMB, or TIME_BOMB — never DISABLE)
   if (top.card.type === 'TIME_BOMB') {
     if (top.targetId !== playerId) {
       return { ok: false, error: 'ONLY THE TIME BOMB TARGET CAN REACT' };
     }
-    if (card.type === 'MIRROR') {
-      return { ok: false, error: 'CANNOT MIRROR A TIME BOMB' };
-    }
     if (card.type === 'DISABLE') {
       return { ok: false, error: 'CANNOT DISABLE A TIME BOMB' };
+    }
+    if (card.type === 'MIRROR') {
+      const attacker = getPlayer(state, top.actorId);
+      if (hasPowerUp(state, attacker, 'DEMOLITIONIST')) {
+        if (attacker) emitPowerUpTrigger(state, attacker, 'DEMOLITIONIST');
+        return {
+          ok: false,
+          error:
+            'DEMOLITIONIST: THIS TIME BOMB CANNOT BE MIRRORED (USE DEFUSE, BOMB, OR TIME BOMB)',
+        };
+      }
+      player.hand.splice(cardIdx, 1);
+      addLog(
+        state,
+        `${player.name} MIRRORED THE TIME BOMB BACK AT ${attacker?.name}!`,
+        'defense'
+      );
+      triggerSecondWindIfOwned(state, player);
+      state.actionStack.push({
+        id: nextUid(state, 'stk'),
+        card,
+        actorId: playerId,
+        targetId: top.actorId,
+        source: 'PLAY',
+        isGlobal: false,
+      });
+      openReactionWindow(state, [top.actorId]);
+      return { ok: true };
     }
     if (card.type === 'DEFUSE' || card.type === 'BOMB') {
       player.hand.splice(cardIdx, 1);
@@ -1710,7 +1735,7 @@ export function reactCard(
     }
     return {
       ok: false,
-      error: 'ONLY DEFUSE, BOMB, OR TIME BOMB CAN COUNTER TIME BOMB',
+      error: 'ONLY DEFUSE, MIRROR, BOMB, OR TIME BOMB CAN COUNTER TIME BOMB',
     };
   }
 
@@ -1865,6 +1890,74 @@ export function reactCard(
       }
     }
 
+    // Mirrored TIME_BOMB: target may counter with DEFUSE, BOMB, TIME_BOMB, or MIRROR (never DISABLE)
+    if (root && root.card.type === 'TIME_BOMB' && top.targetId === playerId) {
+      if (card.type === 'DISABLE') {
+        return { ok: false, error: 'CANNOT DISABLE A TIME BOMB' };
+      }
+      if (card.type === 'DEFUSE' || card.type === 'BOMB') {
+        player.hand.splice(cardIdx, 1);
+        for (const entry of state.actionStack) state.discardPile.push(entry.card);
+        state.discardPile.push(card);
+        state.actionStack = [];
+        state.reactionDeadline = null;
+        state.reactionEligiblePlayerIds = [];
+        state.reactionAcceptedIds = [];
+        addLog(
+          state,
+          `${player.name} DESTROYED THE MIRRORED TIME BOMB WITH ${card.type}!`,
+          'defense'
+        );
+        if (card.type === 'DEFUSE') {
+          triggerScavengerIfOwned(state, player);
+          triggerInsuranceIfOwned(state, player);
+        } else {
+          triggerBlastShieldIfOwned(state, player);
+        }
+        triggerSecondWindIfOwned(state, player);
+        afterStackResolved(state);
+        return { ok: true };
+      }
+      if (card.type === 'TIME_BOMB') {
+        player.hand.splice(cardIdx, 1);
+        for (const entry of state.actionStack) state.discardPile.push(entry.card);
+        state.actionStack = [];
+        const nextTargetId = getNextAlivePlayerId(state, playerId);
+        triggerSecondWindIfOwned(state, player);
+        triggerVolatileCoreForAll(state);
+        if (!nextTargetId) {
+          state.discardPile.push(card);
+          afterStackResolved(state);
+          return { ok: true };
+        }
+        const nextPlayer = getPlayer(state, nextTargetId);
+        addLog(
+          state,
+          `${player.name} COUNTERED THE MIRRORED TIME BOMB — PASSED FRESH TIME BOMB TO ${nextPlayer?.name}!`,
+          'danger'
+        );
+        let customDur: number | undefined;
+        if (hasPowerUp(state, player, 'SHORT_FUSE')) {
+          customDur =
+            Math.max(2, Math.floor(state.settings.reactionTimerSec / 2)) * 1000;
+          emitPowerUpTrigger(state, player, 'SHORT_FUSE');
+        }
+        pushToStackAndOpenReaction(
+          state,
+          {
+            id: nextUid(state, 'stk'),
+            card,
+            actorId: playerId,
+            targetId: nextTargetId,
+            source: 'PLAY',
+            isGlobal: false,
+          },
+          customDur
+        );
+        return { ok: true };
+      }
+    }
+
     if (card.type === 'MIRROR') {
       if (top.targetId !== playerId) {
         return { ok: false, error: 'ONLY THE DEFLECTED TARGET CAN MIRROR BACK' };
@@ -1876,7 +1969,7 @@ export function reactCard(
         `${player.name} CHAINED MIRROR BACK AT ${backTarget?.name}!`,
         'defense'
       );
-      if (root && root.card.type === 'BOMB') {
+      if (root && (root.card.type === 'BOMB' || root.card.type === 'TIME_BOMB')) {
         triggerSecondWindIfOwned(state, player);
       }
       state.actionStack.push({
@@ -1891,6 +1984,9 @@ export function reactCard(
       return { ok: true };
     }
     if (card.type === 'DISABLE') {
+      if (root && root.card.type === 'TIME_BOMB') {
+        return { ok: false, error: 'CANNOT DISABLE A TIME BOMB' };
+      }
       if (playerId === top.actorId) {
         return { ok: false, error: 'CANNOT DISABLE YOUR OWN MIRROR' };
       }
@@ -1918,7 +2014,9 @@ export function reactCard(
     return {
       ok: false,
       error:
-        root?.card.type === 'BOMB'
+        root?.card.type === 'TIME_BOMB'
+          ? 'PLAY DEFUSE, MIRROR, BOMB, OR TIME BOMB AGAINST A MIRRORED TIME BOMB'
+          : root?.card.type === 'BOMB'
           ? 'PLAY DEFUSE, MIRROR, OR BOMB AGAINST A MIRRORED BOMB'
           : 'PLAY MIRROR OR DISABLE TO COUNTER MIRROR',
     };
@@ -2116,15 +2214,64 @@ export function resolveActionStack(state: ServerGameState): void {
     }
   }
 
-  // Check for TIME_BOMB attachment
-  const topNonDisable = [...stack]
-    .reverse()
-    .find((e) => !e.cancelled && e.card.type !== 'DISABLE');
+  // Check for TIME_BOMB attachment (handles MIRROR chains & MINIMALIST shield!)
+  let lastTimeBombIdx = -1;
+  for (let i = stack.length - 1; i >= 0; i--) {
+    if (!stack[i].cancelled && stack[i].card.type === 'TIME_BOMB') {
+      lastTimeBombIdx = i;
+      break;
+    }
+  }
 
-  if (topNonDisable && topNonDisable.card.type === 'TIME_BOMB') {
-    const target = getPlayer(state, topNonDisable.targetId);
+  if (lastTimeBombIdx !== -1) {
+    let mirrorCount = 0;
+    for (let i = lastTimeBombIdx + 1; i < stack.length; i++) {
+      if (!stack[i].cancelled && stack[i].card.type === 'MIRROR') {
+        mirrorCount++;
+      }
+    }
+    const lastTB = stack[lastTimeBombIdx];
+    const victimId =
+      mirrorCount % 2 === 1 ? lastTB.actorId : lastTB.targetId;
+    const casterId =
+      mirrorCount % 2 === 1 ? lastTB.targetId : lastTB.actorId;
+    const target = getPlayer(state, victimId);
+
+    // MINIMALIST 1-use free MIRROR shield (reflects incoming TIME_BOMB back unless DEMOLITIONIST!)
+    if (
+      target &&
+      target.alive &&
+      target.minimalistShield &&
+      casterId &&
+      casterId !== target.id
+    ) {
+      const attacker = getPlayer(state, casterId);
+      if (!hasPowerUp(state, attacker, 'DEMOLITIONIST')) {
+        target.minimalistShield = false;
+        emitPowerUpTrigger(state, target, 'MINIMALIST', 'SHIELD MIRROR!');
+        addLog(
+          state,
+          `${target.name}'S MINIMALIST SHIELD DEFLECTED THE TIME BOMB BACK AT ${attacker?.name}!`,
+          'booster'
+        );
+        state.actionStack.push(
+          ...stack.filter((e) => e.card.type !== 'DISABLE'),
+          {
+            id: nextUid(state, 'stk'),
+            card: { id: nextUid(state, 'c_min'), type: 'MIRROR' },
+            actorId: target.id,
+            targetId: casterId,
+            source: 'PLAY',
+            isGlobal: false,
+          }
+        );
+        openReactionWindow(state, [casterId]);
+        return;
+      }
+    }
+
     for (const entry of stack) {
-      if (entry.id !== topNonDisable.id && entry.card.type !== 'DISABLE') {
+      if (entry.id !== lastTB.id && entry.card.type !== 'DISABLE') {
         state.discardPile.push(entry.card);
       }
     }
@@ -2132,11 +2279,11 @@ export function resolveActionStack(state: ServerGameState): void {
       attachOrAdvanceTimeBomb(
         state,
         target,
-        topNonDisable.actorId,
-        topNonDisable.card
+        casterId ?? lastTB.actorId,
+        lastTB.card
       );
     } else {
-      state.discardPile.push(topNonDisable.card);
+      state.discardPile.push(lastTB.card);
     }
     afterStackResolved(state);
     return;
@@ -3641,10 +3788,15 @@ export function handleTurnTimeout(state: ServerGameState): boolean {
         });
         return true;
       }
-      case 'POWER_SIPHON_REPLACE':
-      case 'FORTIFY_EXILE_PICK': {
+      case 'POWER_SIPHON_REPLACE': {
         const p = getPlayer(state, c.actorId);
         submitChoice(state, c.actorId, { replacePowerUpId: p?.powerUps[0] });
+        return true;
+      }
+      case 'FORTIFY_EXILE_PICK': {
+        const p = getPlayer(state, c.actorId);
+        const lastSlot = p && p.powerUps.length > 0 ? p.powerUps[p.powerUps.length - 1] : undefined;
+        submitChoice(state, c.actorId, { replacePowerUpId: lastSlot });
         return true;
       }
       case 'TIME_THIEF_PICK': {

@@ -82,6 +82,7 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
 }) => {
   const [torn, setTorn] = useState(false);
   const [pickedId, setPickedId] = useState<PowerUpId | null>(null);
+  const [hoveredId, setHoveredId] = useState<PowerUpId | null>(null);
   const [replaceId, setReplaceId] = useState<PowerUpId | null>(null);
 
   useEffect(() => {
@@ -196,71 +197,176 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
             </button>
           </div>
 
-          {/* Crisp 2x (142x190) Holographic/Polychrome Power-Up Choices */}
-          <div className="mt-5 flex flex-wrap justify-center gap-4">
-            {options.map((pid, idx) => {
-              const meta = POWER_UP_METADATA[pid];
-              const rColor = RARITY_COLORS[meta.rarity];
-              const isSelected = pickedId === pid;
-              const sheenTier =
-                meta.rarity === 'RARE'
-                  ? 'POLYCHROME'
-                  : meta.rarity === 'UNCOMMON'
-                  ? 'HOLO'
-                  : 'GLOSS';
+          {/* Crisp 2x (142x190) Dramatic Elevation Power-Up Fan */}
+          <div className="overflow-visible pb-10 pt-24">
+            <div className="flex flex-wrap items-end justify-center gap-5 overflow-visible sm:gap-6">
+              {options.map((pid, idx) => {
+                const meta = POWER_UP_METADATA[pid];
+                const rColor = RARITY_COLORS[meta.rarity];
+                const isSelected = pickedId === pid;
+                const isHovered = hoveredId === pid;
+                const hasSelection = pickedId !== null;
+                const sheenTier =
+                  meta.rarity === 'RARE'
+                    ? 'POLYCHROME'
+                    : meta.rarity === 'UNCOMMON'
+                    ? 'HOLO'
+                    : 'GLOSS';
 
-              return (
-                <div key={pid} className="flex w-44 flex-col items-center gap-2">
-                  <CardMotion
-                    index={idx}
-                    selected={isSelected}
-                    sheenTier={sheenTier}
+                const targetY = isSelected
+                  ? -52
+                  : hasSelection
+                  ? 10
+                  : isHovered
+                  ? -22
+                  : 0;
+                const targetScale = isSelected
+                  ? 1.22
+                  : hasSelection
+                  ? 0.92
+                  : isHovered
+                  ? 1.08
+                  : 1.0;
+
+                return (
+                  <motion.div
+                    key={pid}
+                    onMouseEnter={() => setHoveredId(pid)}
+                    onMouseLeave={() =>
+                      setHoveredId((cur) => (cur === pid ? null : cur))
+                    }
                     onClick={() => {
-                      audioEngine.hoverTick();
+                      audioEngine.powerUpSelectChime();
                       setPickedId(pid);
                     }}
+                    animate={{
+                      y: targetY,
+                      scale: targetScale,
+                      opacity: hasSelection && !isSelected ? 0.45 : 1,
+                    }}
+                    transition={{
+                      type: 'spring',
+                      stiffness: 380,
+                      damping: 24,
+                    }}
+                    style={{
+                      zIndex: isSelected ? 50 : isHovered ? 30 : idx + 1,
+                      filter:
+                        hasSelection && !isSelected
+                          ? 'brightness(0.65)'
+                          : isSelected
+                          ? 'drop-shadow(0 32px 40px rgba(0,0,0,0.85))'
+                          : undefined,
+                    }}
+                    className="relative flex cursor-pointer flex-col items-center overflow-visible"
                   >
-                    <div
-                      className={`cursor-pointer ${
-                        isSelected
-                          ? 'ring-2 ring-white ring-offset-2 ring-offset-[#09090D]'
-                          : ''
-                      }`}
+                    {/* Bold Bouncing 8-Bit Pixel Selected Indicator Above Card */}
+                    {isSelected && (
+                      <motion.div
+                        initial={{ y: 8, opacity: 0 }}
+                        animate={{ y: [0, -7, 0], opacity: 1 }}
+                        transition={{
+                          y: { repeat: Infinity, duration: 0.9, ease: 'easeInOut' },
+                          opacity: { duration: 0.15 },
+                        }}
+                        className="pointer-events-none absolute -top-14 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center whitespace-nowrap"
+                      >
+                        <div className="border-2 border-[#FFD700] bg-[#09090D] px-2.5 py-1 font-pixel text-[8px] text-[#FFD700] shadow-[0_0_16px_rgba(255,215,0,0.75)]">
+                          &gt;&gt;&gt; SELECTED &lt;&lt;&lt;
+                        </div>
+                        <svg
+                          width="16"
+                          height="10"
+                          viewBox="0 0 16 10"
+                          className="mt-0.5"
+                          style={{ imageRendering: 'pixelated' }}
+                        >
+                          <polygon points="0,0 16,0 8,10" fill="#FFD700" />
+                          <polygon points="3,1 13,1 8,7" fill="#FFF066" />
+                        </svg>
+                      </motion.div>
+                    )}
+
+                    <CardMotion
+                      index={idx}
+                      selected={isSelected}
+                      sheenTier={sheenTier}
                     >
-                      <PowerUpArtwork id={pid} scale={2} />
-                    </div>
-                  </CardMotion>
-                  <div className="w-full border border-[#2B2B3D] bg-[#0D0D14] p-2 text-left">
-                    <div className="flex items-center justify-between">
+                      <div
+                        className={`transition-shadow duration-150 ${
+                          isSelected
+                            ? 'animate-pulse border-[3px] border-[#FFD700] shadow-[0_0_32px_rgba(255,215,0,0.85)]'
+                            : isHovered
+                            ? 'border-2 border-[#00F0FF] shadow-[0_0_20px_rgba(0,240,255,0.65)]'
+                            : 'border-2 border-transparent'
+                        }`}
+                      >
+                        <PowerUpArtwork id={pid} scale={2} />
+                      </div>
+                    </CardMotion>
+
+                    <div className="mt-2 flex flex-col items-center text-center">
                       <span
-                        className="truncate font-pixel text-[8px]"
-                        style={{ color: meta.color }}
+                        className="max-w-[144px] truncate font-pixel text-[8px]"
+                        style={{ color: isSelected ? '#FFD700' : meta.color }}
                       >
                         {meta.name}
                       </span>
                       <span
-                        className="font-pixel text-[6px]"
+                        className="mt-0.5 font-pixel text-[6px]"
                         style={{ color: rColor }}
                       >
                         {meta.rarity}
+                        {meta.oneUse ? ' | 1-USE' : ''}
                       </span>
                     </div>
-                    <p className="mt-1 font-retro text-sm leading-snug text-slate-200">
-                      {meta.description}
-                    </p>
+                  </motion.div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Pixel-Framed Detail Bar for Selected Power-Up */}
+          <div className="border-2 border-[#FFD700]/70 bg-[#0D0D14] p-4">
+            {pickedId ? (
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="font-pixel text-xs"
+                      style={{ color: POWER_UP_METADATA[pickedId].color }}
+                    >
+                      {POWER_UP_METADATA[pickedId].name}
+                    </span>
+                    <span
+                      className="border px-1.5 py-0.5 font-pixel text-[7px]"
+                      style={{
+                        borderColor:
+                          RARITY_COLORS[POWER_UP_METADATA[pickedId].rarity],
+                        color:
+                          RARITY_COLORS[POWER_UP_METADATA[pickedId].rarity],
+                      }}
+                    >
+                      {POWER_UP_METADATA[pickedId].rarity}
+                      {POWER_UP_METADATA[pickedId].oneUse ? ' | 1-USE' : ''}
+                    </span>
                   </div>
+                  <p className="font-retro text-lg leading-snug text-slate-100">
+                    {POWER_UP_METADATA[pickedId].description}
+                  </p>
                 </div>
-              );
-            })}
+              </div>
+            ) : (
+              <div className="py-1 text-center font-pixel text-[9px] text-slate-400">
+                CLICK OR TAP ANY POWER-UP CARD ABOVE TO INSPECT &amp; SELECT
+              </div>
+            )}
           </div>
 
           {needsReplace && (
-            <div className="mt-5 border-2 border-[#FF2A55] bg-[#260911] p-3.5">
+            <div className="mt-4 border-2 border-[#FF2A55] bg-[#260911] p-3.5">
               <div className="font-pixel text-[9px] text-[#FF2A55]">
-                TRAY FULL (3/3) - REPLACED POWER-UP WILL BE LOST FOREVER!
-              </div>
-              <div className="mt-1 font-retro text-lg text-[#FFA8BA]">
-                SELECT WHICH EQUIPPED POWER-UP TO PERMANENTLY EXILE:
+                SELECT SLOT TO PERMANENTLY REPLACE (REPLACED POWER-UP IS EXILED FOREVER!)
               </div>
               <div className="mt-3 flex flex-wrap gap-2.5">
                 {currentPowerUps.map((cid) => {
@@ -270,7 +376,10 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
                     <button
                       key={cid}
                       type="button"
-                      onClick={() => setReplaceId(cid)}
+                      onClick={() => {
+                        audioEngine.hoverTick();
+                        setReplaceId(cid);
+                      }}
                       className={`flex items-center gap-2 border-2 px-3 py-2 text-left ${
                         sel
                           ? 'border-[#FF2A55] bg-[#4A0E1E] ring-2 ring-white'
@@ -309,7 +418,7 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
                 if (needsReplace && replaceId) {
                   audioEngine.exileShatter();
                 } else {
-                  audioEngine.powerUpPop();
+                  audioEngine.powerUpEquipFanfare();
                 }
                 onEquip(pickedId, replaceId ?? undefined);
               }}

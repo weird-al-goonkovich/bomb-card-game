@@ -424,7 +424,7 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#FF2A55',
     oneUse: false,
     description:
-      'Your BOMB attacks cannot be deflected by MIRROR (targets must use DEFUSE or BOMB).',
+      'Your BOMB and TIME BOMB attacks cannot be deflected by MIRROR (targets must use DEFUSE, BOMB, or TIME BOMB).',
     callout: 'PIERCED!',
   },
   BLAST_SHIELD: {
@@ -557,7 +557,7 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     color: '#F8FAFC',
     oneUse: false,
     description:
-      'If you end your turn holding 0 or 1 card, skip your End-Turn draw and gain a 1-use free MIRROR shield until your next turn.',
+      'If you end your turn holding 0 or 1 card, skip your End-Turn draw and gain a 1-use free MIRROR shield (reflects incoming BOMB or TIME BOMB) until your next turn.',
     callout: 'MINIMAL!',
   },
   CARD_COUNTER: {

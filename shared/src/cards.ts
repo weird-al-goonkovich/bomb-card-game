@@ -81,11 +81,11 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     shortLabel: 'T-BOMB',
     group: 'HAZARD',
     color: '#FF5500',
-    defaultCount: 3,
+    defaultCount: 7,
     description:
-      'Safe to draw! Attaches a 3-turn ticking Time Bomb to the next alive player (detonates at 0). Second attach ticks -1 immediately. Counterable in REACTION or ACTION PHASE (even while BLOCKED).',
+      'Safe to draw! Attaches a 3-turn ticking Time Bomb to the next alive player (detonates at 0). Second attach ticks -1 immediately. Counterable in REACTION PHASE (including MIRROR) or in ACTION PHASE once attached (even while BLOCKED).',
     counterRules:
-      'Counterable ONLY by DEFUSE (destroys), BOMB (destroys), or TIME BOMB (passes fresh 3-turn bomb). Cannot be MIRRORED or DISABLED.',
+      'Incoming: counterable by DEFUSE, MIRROR, BOMB, or TIME BOMB. Attached: clearable in ACTION PHASE by DEFUSE, BOMB, or TIME BOMB. Cannot be DISABLED.',
     canPlayInActionPhase: true,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -97,7 +97,7 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     shortLabel: 'DEFUSE',
     group: 'DEFENSE',
     color: GROUP_COLORS.DEFENSE,
-    defaultCount: 6,
+    defaultCount: 18,
     description:
       'Neutralizes an incoming or Mirrored BOMB chain (discarding all stack cards), OR destroys an incoming or attached TIME BOMB on yourself (even while BLOCKED).',
     counterRules:
@@ -113,11 +113,11 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
     shortLabel: 'MIRROR',
     group: 'DEFENSE',
     color: GROUP_COLORS.DEFENSE,
-    defaultCount: 6,
+    defaultCount: 16,
     description:
-      'Deflects an incoming targeted attack (BOMB, SKIP, BLOCK, GRAB, DONATION, BURN, REVEAL, POWER SIPHON, or MIRROR) back to the sender.',
+      'Deflects an incoming targeted attack (BOMB, TIME BOMB, SKIP, BLOCK, GRAB, DONATION, BURN, REVEAL, POWER SIPHON, or MIRROR) back to the sender.',
     counterRules:
-      'Counterable by MIRROR or DISABLE (or BOMB if root threat is BOMB). Cannot Mirror TIME BOMB or global cards. Allowed while BLOCKED.',
+      'Counterable by MIRROR or DISABLE (or DEFUSE/BOMB/TIME BOMB when root threat is BOMB or TIME BOMB). Cannot remove an already-attached TIME BOMB or mirror global cards. Allowed while BLOCKED.',
     canPlayInActionPhase: false,
     canPlayInReactionPhase: true,
     isGlobal: false,
@@ -458,47 +458,74 @@ export const CARD_METADATA: Record<CardType, CardMetadata> = {
   },
 };
 
+export const OG_CLASSIC_DECK_200: DeckConfig = {
+  BOMB: 20,
+  TIME_BOMB: 8,
+  DEFUSE: 20,
+  MIRROR: 18,
+  DISABLE: 14,
+  SKIP: 10,
+  BLOCK: 10,
+  GRAB: 10,
+  DONATION: 8,
+  REVEAL: 6,
+  BURN: 8,
+  SHUFFLE: 8,
+  REVERSE: 10,
+  SEARCH: 8,
+  JUNKYARD: 6,
+  SALVAGE: 6,
+  DRAW: 10,
+  DOUBLE_DRAW: 7,
+  TRIPLE_DRAW: 5,
+  ULTRA_DRAW: 2,
+  UNIVERSAL_DRAW: 3,
+  RESET: 3,
+  POWER_UP: 0,
+  MEGA_PACK: 0,
+  SUPPLY_DROP: 0,
+  POWER_SIPHON: 0,
+};
+
+export const OG_CHAOS_DECK_200: DeckConfig = {
+  BOMB: 18,
+  TIME_BOMB: 7,
+  DEFUSE: 18,
+  MIRROR: 16,
+  DISABLE: 12,
+  SKIP: 8,
+  BLOCK: 8,
+  GRAB: 8,
+  DONATION: 7,
+  REVEAL: 5,
+  BURN: 7,
+  SHUFFLE: 7,
+  REVERSE: 8,
+  SEARCH: 7,
+  JUNKYARD: 5,
+  SALVAGE: 5,
+  DRAW: 9,
+  DOUBLE_DRAW: 6,
+  TRIPLE_DRAW: 4,
+  ULTRA_DRAW: 2,
+  UNIVERSAL_DRAW: 3,
+  RESET: 4,
+  POWER_UP: 12,
+  MEGA_PACK: 5,
+  SUPPLY_DROP: 4,
+  POWER_SIPHON: 5,
+};
+
 export function createDefaultDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
-  const config = {} as DeckConfig;
-  for (const type of ALL_CARD_TYPES) {
-    if (mode === 'CLASSIC' && isBoosterCardType(type)) {
-      config[type] = 0;
-    } else {
-      config[type] = CARD_METADATA[type].defaultCount;
-    }
-  }
-  return config;
+  return mode === 'CLASSIC'
+    ? { ...OG_CLASSIC_DECK_200 }
+    : { ...OG_CHAOS_DECK_200 };
 }
 
 export function createChaosDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
-  return {
-    BOMB: 10,
-    TIME_BOMB: 5,
-    DEFUSE: 10,
-    MIRROR: 10,
-    DISABLE: 8,
-    SKIP: 5,
-    BLOCK: 6,
-    GRAB: 6,
-    DONATION: 6,
-    BURN: 5,
-    REVEAL: 5,
-    SHUFFLE: 5,
-    REVERSE: 6,
-    SEARCH: 4,
-    JUNKYARD: 4,
-    SALVAGE: 4,
-    DRAW: 4,
-    DOUBLE_DRAW: 5,
-    TRIPLE_DRAW: 5,
-    ULTRA_DRAW: 4,
-    UNIVERSAL_DRAW: 4,
-    RESET: 4,
-    POWER_UP: mode === 'CLASSIC' ? 0 : 12,
-    MEGA_PACK: mode === 'CLASSIC' ? 0 : 6,
-    SUPPLY_DROP: mode === 'CLASSIC' ? 0 : 4,
-    POWER_SIPHON: mode === 'CLASSIC' ? 0 : 5,
-  };
+  return mode === 'CLASSIC'
+    ? { ...OG_CLASSIC_DECK_200 }
+    : { ...OG_CHAOS_DECK_200 };
 }
 
 export function autoScaleDeckConfig(
@@ -506,7 +533,8 @@ export function autoScaleDeckConfig(
   mode: GameMode
 ): DeckConfig {
   const p = Math.max(2, Math.min(8, playerCount));
-  const scale = p <= 4 ? 1 : p <= 6 ? 1.4 : 1.75;
+  // OG 200-card deck comfortably handles 2-6 players; 7-8 players scales gently to ~240 (well under 300 cap)
+  const scale = p <= 6 ? 1 : 1.2;
   const base = createDefaultDeckConfig(mode);
   const scaled = {} as DeckConfig;
 

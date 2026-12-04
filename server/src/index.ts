@@ -52,7 +52,7 @@ app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     game: 'BOMB!',
-    version: '4.0.0',
+    version: '4.0.1',
     rooms: rooms.size,
     timestamp: Date.now(),
   });

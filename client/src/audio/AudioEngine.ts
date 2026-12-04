@@ -404,6 +404,21 @@ class AdaptiveAudioEngine {
     });
   }
 
+  public powerUpSelectChime(): void {
+    // Distinct rising synth chime when selecting a pack Power-Up
+    this.sfxTone(587.33, 0.08, 'triangle', 0.11, 0, 783.99);
+    this.sfxTone(880, 0.12, 'square', 0.08, 0.055, 1174.66);
+  }
+
+  public powerUpEquipFanfare(): void {
+    // Celebratory 4-note rising equip fanfare
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((n, i) => {
+      this.sfxTone(n, 0.18, 'square', 0.1, i * 0.055);
+      this.sfxTone(n * 0.5, 0.2, 'triangle', 0.09, i * 0.055);
+    });
+  }
+
   public exileShatter(): void {
     this.noiseBurst(0.22, 0.16, 0, undefined, 2600);
     this.sfxTone(1200, 0.1, 'square', 0.1, 0, 320);

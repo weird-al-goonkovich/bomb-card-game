@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   ALL_CARD_TYPES,
   ALL_POWER_UP_IDS,
+  OG_CHAOS_DECK_200,
+  OG_CLASSIC_DECK_200,
   POWER_UP_METADATA,
   autoScaleDeckConfig,
   createDefaultDeckConfig,
@@ -851,8 +853,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
 
     expect(playCard(state, p1, 'tb1').ok).toBe(true);
     expect(state.phase).toBe('REACTION_PHASE');
-    // MIRROR and DISABLE rejected against TIME_BOMB
-    expect(reactCard(state, p2, 'm1').ok).toBe(false);
+    // DISABLE strictly rejected against TIME_BOMB
     expect(reactCard(state, p2, 'dis1').ok).toBe(false);
     // Accept -> attaches with 3 ticks
     expect(acceptReaction(state, p2).ok).toBe(true);
@@ -1173,5 +1174,130 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     // FORTIFY expands slots to 4!
     pl1.powerUps = ['FORTIFY', 'CARD_SHARK', 'SCAVENGER', 'BOMB_RADAR'];
     expect(serializeForPlayer(state, p1).players.find((p) => p.id === p1)?.maxPowerUpSlots).toBe(4);
+  });
+
+  it('33. OG 200-Card Default Decks sum to exactly 200 in both CLASSIC & CHAOS and scale safely for 8 players', () => {
+    const sum = (cfg: Record<string, number>) =>
+      Object.values(cfg).reduce((acc, n) => acc + n, 0);
+
+    expect(sum(OG_CLASSIC_DECK_200)).toBe(200);
+    expect(sum(OG_CHAOS_DECK_200)).toBe(200);
+    expect(sum(createDefaultDeckConfig('CLASSIC'))).toBe(200);
+    expect(sum(createDefaultDeckConfig('CHAOS'))).toBe(200);
+
+    // Classic has 0 boosters; Chaos has 26 boosters
+    expect(OG_CLASSIC_DECK_200.POWER_UP).toBe(0);
+    expect(OG_CLASSIC_DECK_200.MEGA_PACK).toBe(0);
+    expect(OG_CLASSIC_DECK_200.SUPPLY_DROP).toBe(0);
+    expect(OG_CLASSIC_DECK_200.POWER_SIPHON).toBe(0);
+    expect(
+      OG_CHAOS_DECK_200.POWER_UP +
+        OG_CHAOS_DECK_200.MEGA_PACK +
+        OG_CHAOS_DECK_200.SUPPLY_DROP +
+        OG_CHAOS_DECK_200.POWER_SIPHON
+    ).toBe(26);
+
+    // Auto-scale for 8 players stays valid and <= 300
+    const scaled8 = autoScaleDeckConfig(8, 'CHAOS');
+    const val8 = validateDeckConfig(scaled8, 8, 'CHAOS');
+    expect(val8.valid).toBe(true);
+    expect(val8.totalCards).toBeLessThanOrEqual(300);
+  });
+
+  it('34. TIME_BOMB countered by MIRROR, mirrored TIME_BOMB countered by DEFUSE/MIRROR/BOMB/TIME_BOMB, DISABLE rejected, DEMOLITIONIST/MINIMALIST/BLOCKED', () => {
+    const { state, ids } = setupActiveGame(3, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    // A: TIME_BOMB -> B (even while BLOCKED!): MIRROR -> A tries DISABLE (rejected) -> A plays MIRROR -> B accepts -> attaches to B
+    pl2.blocked = true;
+    pl1.hand = [card('tb1', 'TIME_BOMB'), card('dis1', 'DISABLE'), card('m_a', 'MIRROR')];
+    pl2.hand = [card('m_b', 'MIRROR')];
+    expect(playCard(state, p1, 'tb1').ok).toBe(true);
+    expect(reactCard(state, p2, 'm_b').ok).toBe(true);
+    expect(getRootThreat(state.actionStack)?.card.type).toBe('TIME_BOMB');
+    // DISABLE strictly rejected on mirrored TIME_BOMB!
+    expect(reactCard(state, p1, 'dis1').ok).toBe(false);
+    // A mirrors back to B -> B accepts -> attaches to B!
+    expect(reactCard(state, p1, 'm_a').ok).toBe(true);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+    expect(pl2.attachedTimeBomb?.ticksRemaining).toBe(3);
+    expect(pl1.attachedTimeBomb).toBeNull();
+    pl2.attachedTimeBomb = null;
+    pl2.blocked = false;
+
+    // Mirrored TIME_BOMB countered by BOMB destroys full stack & triggers BLAST_SHIELD
+    pl1.powerUps = ['BLAST_SHIELD'];
+    pl1.hand = [card('tb2', 'TIME_BOMB'), card('b_cnt', 'BOMB')];
+    pl2.hand = [card('m_b2', 'MIRROR')];
+    expect(playCard(state, p1, 'tb2').ok).toBe(true);
+    expect(reactCard(state, p2, 'm_b2').ok).toBe(true);
+    expect(reactCard(state, p1, 'b_cnt').ok).toBe(true);
+    expect(state.phase).toBe('ACTION_PHASE');
+    expect(pl1.attachedTimeBomb).toBeNull();
+    expect(pl1.hand).toHaveLength(1); // drew 1 from BLAST_SHIELD!
+
+    // Mirrored TIME_BOMB countered by DEFUSE destroys full stack
+    pl1.powerUps = [];
+    pl1.hand = [card('tb3', 'TIME_BOMB'), card('def_a', 'DEFUSE')];
+    pl2.hand = [card('m_b3', 'MIRROR')];
+    expect(playCard(state, p1, 'tb3').ok).toBe(true);
+    expect(reactCard(state, p2, 'm_b3').ok).toBe(true);
+    expect(reactCard(state, p1, 'def_a').ok).toBe(true);
+    expect(state.phase).toBe('ACTION_PHASE');
+    expect(pl1.attachedTimeBomb).toBeNull();
+
+    // DEMOLITIONIST blocks MIRROR on TIME_BOMB
+    pl1.powerUps = ['DEMOLITIONIST'];
+    pl1.hand = [card('tb_demo', 'TIME_BOMB')];
+    pl2.hand = [card('m_demo', 'MIRROR'), card('def_demo', 'DEFUSE')];
+    expect(playCard(state, p1, 'tb_demo').ok).toBe(true);
+    expect(reactCard(state, p2, 'm_demo').ok).toBe(false);
+    expect(reactCard(state, p2, 'def_demo').ok).toBe(true);
+
+    // MINIMALIST 1-use free MIRROR shield reflects incoming TIME_BOMB back!
+    pl1.powerUps = [];
+    pl2.powerUps = ['MINIMALIST'];
+    pl2.minimalistShield = true;
+    pl1.hand = [card('tb_min', 'TIME_BOMB'), card('def_min', 'DEFUSE')];
+    pl2.hand = [];
+    expect(playCard(state, p1, 'tb_min').ok).toBe(true);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+    expect(pl2.minimalistShield).toBe(false);
+    expect(state.phase).toBe('REACTION_PHASE');
+    expect(reactCard(state, p1, 'def_min').ok).toBe(true);
+    expect(state.phase).toBe('ACTION_PHASE');
+  });
+
+  it('35. Active Power-Up validation (WIRE_CUTTER <2 cards, TIME_THIEF no target) and FORTIFY overflow auto-exile on timeout', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    // WIRE_CUTTER rejected with < 2 cards
+    pl2.powerUps = ['WIRE_CUTTER'];
+    pl2.hand = [card('only1', 'DRAW')];
+    pl1.hand = [card('b_wc_err', 'BOMB')];
+    expect(playCard(state, p1, 'b_wc_err').ok).toBe(true);
+    expect(activatePowerUp(state, p2, 'WIRE_CUTTER').ok).toBe(false);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+
+    // Reset for TIME_THIEF & FORTIFY checks
+    const g2 = setupActiveGame(2, 'CHAOS');
+    const [a1] = g2.ids;
+    const pa1 = getPlayer(g2.state, a1)!;
+    pa1.powerUps = ['TIME_THIEF'];
+    expect(activatePowerUp(g2.state, a1, 'TIME_THIEF').ok).toBe(false);
+
+    // FORTIFY_EXILE_PICK auto-exiles slot 4 on turn timeout
+    pa1.powerUps = ['CARD_SHARK', 'SCAVENGER', 'BOMB_RADAR', 'QUICK_DRAW'];
+    g2.state.phase = 'PENDING_CHOICE';
+    g2.state.pendingChoice = { type: 'FORTIFY_EXILE_PICK', actorId: a1 };
+    expect(handleTurnTimeout(g2.state)).toBe(true);
+    expect(pa1.powerUps).toEqual(['CARD_SHARK', 'SCAVENGER', 'BOMB_RADAR']);
+    expect(g2.state.exiledPowerUps).toContain('QUICK_DRAW');
+    expect(g2.state.phase).toBe('ACTION_PHASE');
   });
 });

@@ -25,6 +25,7 @@ import {
   type PowerUpCalloutEvent,
 } from './JuiceEffects';
 import { audioEngine } from '../audio/AudioEngine';
+import { useDragContext } from '../context/DragContext';
 
 interface GameTableProps {
   gameState: SanitizedGameState;
@@ -77,6 +78,7 @@ export const GameTable: React.FC<GameTableProps> = ({
   onOpenSettings,
   onLeave,
 }) => {
+  const { endPortalDrag } = useDragContext();
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [draggingCard, setDraggingCard] = useState<CardInstance | null>(null);
   const [handOrder, setHandOrder] = useState<string[]>([]);
@@ -94,10 +96,17 @@ export const GameTable: React.FC<GameTableProps> = ({
   const prevTickSec = useRef<number>(-1);
   const prevDiscardCount = useRef<number>(gameState.discardCount);
 
-  // Mid-drag safety: clear draggingCard state if phase or active player changes
+  // Mid-drag safety: immediately clear activeDragId & draggingCard on phase, turn, modal, or hand change
   useEffect(() => {
     setDraggingCard(null);
-  }, [gameState.phase, gameState.activePlayerId]);
+    endPortalDrag();
+  }, [
+    gameState.phase,
+    gameState.activePlayerId,
+    gameState.pendingChoice?.type,
+    showExiledModal,
+    endPortalDrag,
+  ]);
 
   const dragInterruptKey = `${gameState.phase}:${gameState.activePlayerId ?? ''}:${gameState.myHand.map((c) => c.id).join(',')}`;
 
@@ -239,12 +248,16 @@ export const GameTable: React.FC<GameTableProps> = ({
         }
         if (
           card.type === 'DEFUSE' ||
+          card.type === 'MIRROR' ||
           card.type === 'BOMB' ||
           card.type === 'TIME_BOMB'
         ) {
           return { playable: true };
         }
-        return { playable: false, reason: 'USE DEFUSE, BOMB, OR TIME BOMB' };
+        return {
+          playable: false,
+          reason: 'USE DEFUSE, MIRROR, BOMB, OR TIME BOMB',
+        };
       }
       if (card.type === 'DISABLE' && topStack.actorId !== gameState.myId) {
         return { playable: true };
@@ -456,7 +469,7 @@ export const GameTable: React.FC<GameTableProps> = ({
           <span className="border-2 border-[#FFD700]/60 bg-[#1B1404] px-2 py-0.5 font-pixel text-[8px] text-[#FFD700]">
             {gameState.settings.gameMode}
           </span>
-          <span className="font-pixel text-[10px] text-slate-500/75">v4.0</span>
+          <span className="font-pixel text-[10px] text-slate-500/75">v4.0.1</span>
         </div>
 
         <div className="flex items-center gap-2">

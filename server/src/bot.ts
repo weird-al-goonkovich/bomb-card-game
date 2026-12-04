@@ -57,16 +57,20 @@ export function runBotStep(state: ServerGameState): boolean {
         return true;
       }
 
-      // Incoming TIME_BOMB (can be countered with DEFUSE, BOMB, or TIME_BOMB; not MIRROR/DISABLE)
+      // Incoming TIME_BOMB (can be countered with DEFUSE, MIRROR, BOMB, or TIME_BOMB; never DISABLE)
       if (
         rootThreat &&
         rootThreat.card.type === 'TIME_BOMB' &&
         top.targetId === bot.id
       ) {
+        const mirror = bot.hand.find((c) => c.type === 'MIRROR');
         const counterTB = bot.hand.find((c) => c.type === 'TIME_BOMB');
         const counterBomb = bot.hand.find((c) => c.type === 'BOMB');
         const defuse = bot.hand.find((c) => c.type === 'DEFUSE');
 
+        if (mirror && Math.random() < 0.55) {
+          if (reactCard(state, bot.id, mirror.id).ok) return true;
+        }
         if (counterTB && Math.random() < 0.6) {
           if (reactCard(state, bot.id, counterTB.id).ok) return true;
         }

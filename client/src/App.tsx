@@ -289,7 +289,7 @@ export default function App() {
 
         <div className="pixel-panel relative z-10 w-full max-w-lg p-6">
           <div className="pointer-events-none fixed bottom-2 right-3 z-20 font-pixel text-[10px] text-slate-500/75">
-            v4.0
+            v4.0.1
           </div>
           <div className="flex items-center justify-between border-b-2 border-[#2B2B3D] pb-4">
             <div className="flex items-center gap-3">
