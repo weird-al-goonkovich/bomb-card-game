@@ -47,7 +47,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/80 p-4">
       <div className="pixel-panel max-h-[92vh] w-full max-w-lg overflow-y-auto p-5">
         <div className="flex items-center justify-between border-b-2 border-[#2B2B3D] pb-3">
           <h2 className="font-pixel text-xs text-[#00F0FF]">

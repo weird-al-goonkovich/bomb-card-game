@@ -119,7 +119,7 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
     pickedId !== null && (!needsReplace || replaceId !== null);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/85 p-4">
       {!torn ? (
         <div className="relative flex flex-col items-center">
           {/* Separate top tear-strip & bottom pouch rip animation */}

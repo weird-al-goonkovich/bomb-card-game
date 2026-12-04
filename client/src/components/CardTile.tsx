@@ -17,6 +17,7 @@ interface CardTileProps {
   disabledReason?: string;
   compact?: boolean;
   baseRotate?: number;
+  frozen?: boolean;
   onSelect?: () => void;
   showTooltip?: boolean;
 }
@@ -29,6 +30,7 @@ export const CardTile: React.FC<CardTileProps> = ({
   disabledReason,
   compact = false,
   baseRotate = 0,
+  frozen = false,
   onSelect,
   showTooltip = true,
 }) => {
@@ -83,6 +85,7 @@ export const CardTile: React.FC<CardTileProps> = ({
         index={index}
         selected={selected}
         disabled={!playable}
+        frozen={frozen}
         sheenTier={sheenTier}
         baseRotate={baseRotate}
         onClick={onSelect}

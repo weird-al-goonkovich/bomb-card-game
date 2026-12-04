@@ -19,6 +19,7 @@ import {
   createRoomState,
   endTurn,
   getPlayer,
+  handlePlayerDisconnect,
   handleTurnTimeout,
   playCard,
   reactCard,
@@ -93,10 +94,26 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(server, {
 
 interface RoomRecord {
   state: ServerGameState;
+  stateVersion: number;
   reactionTimer: NodeJS.Timeout | null;
   turnTimer: NodeJS.Timeout | null;
   botTimer: NodeJS.Timeout | null;
   lastActivity: number;
+}
+
+function clearRoomTimers(record: RoomRecord): void {
+  if (record.reactionTimer) {
+    clearTimeout(record.reactionTimer);
+    record.reactionTimer = null;
+  }
+  if (record.turnTimer) {
+    clearTimeout(record.turnTimer);
+    record.turnTimer = null;
+  }
+  if (record.botTimer) {
+    clearTimeout(record.botTimer);
+    record.botTimer = null;
+  }
 }
 
 const rooms = new Map<string, RoomRecord>();
@@ -150,6 +167,7 @@ function createRoomRecord(roomCode: string): RoomRecord {
         io.to(roomCode).emit('banner:notify', { message, tone });
       },
     }),
+    stateVersion: 0,
     reactionTimer: null,
     turnTimer: null,
     botTimer: null,
@@ -161,7 +179,12 @@ function createRoomRecord(roomCode: string): RoomRecord {
 
 function syncRoom(record: RoomRecord): void {
   record.lastActivity = Date.now();
+  record.stateVersion += 1;
+  const expectedVersion = record.stateVersion;
   const { state } = record;
+
+  // Always clear all previous timers before scheduling new ones (prevents ghost timers!)
+  clearRoomTimers(record);
 
   for (const player of state.players) {
     if (player.socketId) {
@@ -172,16 +195,19 @@ function syncRoom(record: RoomRecord): void {
     }
   }
 
-  // Reaction timer
-  if (record.reactionTimer) {
-    clearTimeout(record.reactionTimer);
-    record.reactionTimer = null;
+  if (state.phase === 'LOBBY' || state.phase === 'GAME_OVER') {
+    return;
   }
+
+  // Reaction timer
   if (state.phase === 'REACTION_PHASE' && state.reactionDeadline) {
     const delay = Math.max(50, state.reactionDeadline - Date.now());
     record.reactionTimer = setTimeout(() => {
       record.reactionTimer = null;
-      if (record.state.phase === 'REACTION_PHASE') {
+      if (
+        record.stateVersion === expectedVersion &&
+        record.state.phase === 'REACTION_PHASE'
+      ) {
         resolveActionStack(record.state);
         syncRoom(record);
       }
@@ -189,10 +215,6 @@ function syncRoom(record: RoomRecord): void {
   }
 
   // Turn timer (AFK auto-advance)
-  if (record.turnTimer) {
-    clearTimeout(record.turnTimer);
-    record.turnTimer = null;
-  }
   if (
     state.settings.turnTimerSec > 0 &&
     state.turnDeadline &&
@@ -201,46 +223,46 @@ function syncRoom(record: RoomRecord): void {
     const delay = Math.max(100, state.turnDeadline - Date.now());
     record.turnTimer = setTimeout(() => {
       record.turnTimer = null;
-      if (handleTurnTimeout(record.state)) {
+      if (
+        record.stateVersion === expectedVersion &&
+        handleTurnTimeout(record.state)
+      ) {
         syncRoom(record);
       }
     }, delay);
   }
 
   // Bot timer
-  if (record.botTimer) {
-    clearTimeout(record.botTimer);
-    record.botTimer = null;
-  }
-  if (state.phase !== 'LOBBY' && state.phase !== 'GAME_OVER') {
-    const needsBot =
-      (state.phase === 'REACTION_PHASE' &&
-        state.reactionEligiblePlayerIds.some((id) => {
-          const p = getPlayer(state, id);
-          return Boolean(
-            p && p.isBot && p.alive && !state.reactionAcceptedIds.includes(id)
-          );
-        })) ||
-      (state.phase === 'PENDING_CHOICE' &&
-        Boolean(
-          state.pendingChoice &&
-            getPlayer(state, state.pendingChoice.actorId)?.isBot
-        )) ||
-      (state.phase === 'ACTION_PHASE' &&
-        Boolean(
-          state.turnOrder[state.currentTurnIndex] &&
-            getPlayer(state, state.turnOrder[state.currentTurnIndex])?.isBot
-        ));
+  const needsBot =
+    (state.phase === 'REACTION_PHASE' &&
+      state.reactionEligiblePlayerIds.some((id) => {
+        const p = getPlayer(state, id);
+        return Boolean(
+          p && p.isBot && p.alive && !state.reactionAcceptedIds.includes(id)
+        );
+      })) ||
+    (state.phase === 'PENDING_CHOICE' &&
+      Boolean(
+        state.pendingChoice &&
+          getPlayer(state, state.pendingChoice.actorId)?.isBot
+      )) ||
+    (state.phase === 'ACTION_PHASE' &&
+      Boolean(
+        state.turnOrder[state.currentTurnIndex] &&
+          getPlayer(state, state.turnOrder[state.currentTurnIndex])?.isBot
+      ));
 
-    if (needsBot) {
-      const botDelay = state.phase === 'REACTION_PHASE' ? 850 : 950;
-      record.botTimer = setTimeout(() => {
-        record.botTimer = null;
-        if (runBotStep(record.state)) {
-          syncRoom(record);
-        }
-      }, botDelay);
-    }
+  if (needsBot) {
+    const botDelay = state.phase === 'REACTION_PHASE' ? 850 : 950;
+    record.botTimer = setTimeout(() => {
+      record.botTimer = null;
+      if (
+        record.stateVersion === expectedVersion &&
+        runBotStep(record.state)
+      ) {
+        syncRoom(record);
+      }
+    }, botDelay);
   }
 }
 
@@ -399,6 +421,7 @@ io.on('connection', (socket) => {
         p.connected = false;
         p.socketId = null;
       }
+      handlePlayerDisconnect(record.state, playerId);
       syncRoom(record);
     }
   });
@@ -645,6 +668,7 @@ io.on('connection', (socket) => {
       p.connected = false;
       p.socketId = null;
     }
+    handlePlayerDisconnect(record.state, playerId);
     syncRoom(record);
     cleanupRoomIfEmpty(record.state.roomCode);
   });

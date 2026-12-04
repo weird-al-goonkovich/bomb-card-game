@@ -7,6 +7,7 @@ import {
   endTurn,
   getActivePlayerId,
   getPlayer,
+  hasPowerUp,
   isChaosMode,
   playCard,
   reactCard,
@@ -188,6 +189,12 @@ export function runBotStep(state: ServerGameState): boolean {
     const bot = getPlayer(state, activeId);
     if (!bot || !bot.isBot || !bot.alive) return false;
 
+    // Respect OVERCLOCK 2-proactive-play limit cleanly without stalling
+    if (hasPowerUp(state, bot, 'OVERCLOCK') && bot.proactivePlaysThisTurn >= 2) {
+      endTurn(state, bot.id);
+      return true;
+    }
+
     if (bot.blocked) {
       const disable = bot.hand.find((c) => c.type === 'DISABLE');
       if (disable && playCard(state, bot.id, disable.id).ok) {
@@ -206,6 +213,17 @@ export function runBotStep(state: ServerGameState): boolean {
         c.type === 'POWER_SIPHON' &&
         !state.players.some(
           (p) => p.alive && p.id !== bot.id && p.powerUps.length > 0
+        )
+      ) {
+        return false;
+      }
+      if (
+        c.type === 'DONATION' &&
+        !state.players.some(
+          (p) =>
+            p.alive &&
+            p.id !== bot.id &&
+            !(hasPowerUp(state, p, 'PHANTOM_SHROUD') && p.hand.length <= 3)
         )
       ) {
         return false;

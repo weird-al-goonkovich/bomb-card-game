@@ -15,6 +15,7 @@ import {
   createRoomState,
   endTurn,
   getPlayer,
+  handlePlayerDisconnect,
   handleTurnTimeout,
   playCard,
   reactCard,
@@ -26,6 +27,7 @@ import {
   updateRoomSettings,
   type ServerGameState,
 } from './engine.js';
+import { runBotStep } from './bot.js';
 
 function card(id: string, type: CardType): CardInstance {
   return { id, type };
@@ -760,5 +762,45 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
 
     // Confirm all 24 Power-Up IDs exist in metadata
     expect(ALL_POWER_UP_IDS).toHaveLength(24);
+  });
+
+  it('25. Disconnect mid-PENDING_CHOICE and mid-REACTION_PHASE auto-resolves without soft-locking', () => {
+    const { state, ids } = setupActiveGame(3, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    // P1 plays SKIP -> P2 disconnects in REACTION_PHASE -> auto-passes & resolves
+    pl1.hand = [card('sk_dc', 'SKIP'), card('srch_dc', 'SEARCH')];
+    expect(playCard(state, p1, 'sk_dc').ok).toBe(true);
+    expect(state.phase).toBe('REACTION_PHASE');
+    expect(handlePlayerDisconnect(state, p2)).toBe(true);
+    expect(state.phase).toBe('ACTION_PHASE');
+    expect(pl2.skipDraw).toBe(true);
+
+    // P1 plays SEARCH -> enters PENDING_CHOICE -> P1 disconnects -> auto-resolves cleanly
+    state.drawPile = [card('top_dc', 'DRAW'), card('top_dc2', 'SKIP')];
+    expect(playCard(state, p1, 'srch_dc').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.phase).toBe('PENDING_CHOICE');
+    expect(handlePlayerDisconnect(state, p1)).toBe(true);
+    expect(state.phase).toBe('ACTION_PHASE');
+    expect(state.pendingChoice).toBeNull();
+  });
+
+  it('26. Bot AI with OVERCLOCK respects 2-play limit and ends turn cleanly without stalling', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const bot = getPlayer(state, p1)!;
+    bot.isBot = true;
+    bot.powerUps = ['OVERCLOCK'];
+    bot.proactivePlaysThisTurn = 2;
+    bot.hand = [card('shf_bot', 'SHUFFLE')];
+    state.drawPile = [card('d1', 'DRAW'), card('d2', 'BOMB')];
+
+    expect(runBotStep(state)).toBe(true);
+    // Turn cleanly advanced to P2 with 2 cards drawn!
+    expect(state.turnOrder[state.currentTurnIndex]).toBe(p2);
+    expect(bot.hand).toHaveLength(3);
   });
 });

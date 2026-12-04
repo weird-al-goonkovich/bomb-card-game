@@ -81,8 +81,16 @@ export const GameTable: React.FC<GameTableProps> = ({
   const [nowMs, setNowMs] = useState(Date.now());
 
   const logEndRef = useRef<HTMLDivElement | null>(null);
+  const handContainerRef = useRef<HTMLDivElement | null>(null);
   const prevTickSec = useRef<number>(-1);
   const prevDiscardCount = useRef<number>(gameState.discardCount);
+
+  // Mid-drag safety: clear draggingCard state if phase or active player changes
+  useEffect(() => {
+    setDraggingCard(null);
+  }, [gameState.phase, gameState.activePlayerId]);
+
+  const dragInterruptKey = `${gameState.phase}:${gameState.activePlayerId ?? ''}:${gameState.myHand.map((c) => c.id).join(',')}`;
 
   const isChaos = gameState.settings.gameMode === 'CHAOS';
   const me = useMemo(
@@ -1112,14 +1120,18 @@ export const GameTable: React.FC<GameTableProps> = ({
             )}
           </div>
 
-          {/* Bottom-Center: Draggable Balatro Fanned Hand */}
-          <div className="flex min-h-[210px] items-end justify-center overflow-visible px-2 pb-1 pt-8 lg:col-span-7">
+          {/* Bottom-Center: Draggable Balatro Fanned Hand (overflow-visible, touch-action: none, static slot snapshots) */}
+          <div
+            ref={handContainerRef}
+            style={{ touchAction: 'none', userSelect: 'none' }}
+            className="flex min-h-[210px] items-end justify-center overflow-visible px-2 pb-1 pt-8 lg:col-span-7"
+          >
             {orderedHand.length === 0 ? (
               <div className="py-10 font-pixel text-[10px] text-slate-500">
                 NO CARDS IN HAND
               </div>
             ) : (
-              <div className="flex items-end justify-center">
+              <div className="flex items-end justify-center overflow-visible">
                 {orderedHand.map((card, idx) => {
                   const total = orderedHand.length;
                   const mid = (total - 1) / 2;
@@ -1130,6 +1142,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                   return (
                     <div
                       key={card.id}
+                      data-hand-slot={idx}
                       style={{
                         marginLeft: idx === 0 ? 0 : overlapPx,
                       }}
@@ -1142,6 +1155,9 @@ export const GameTable: React.FC<GameTableProps> = ({
                         playable={check.playable}
                         disabledReason={check.reason}
                         baseRotate={archRot}
+                        anyCardDragging={draggingCard !== null}
+                        interruptKey={dragInterruptKey}
+                        handContainerRef={handContainerRef}
                         onSelect={() => setSelectedCardId(card.id)}
                         onDragStart={(c) => setDraggingCard(c)}
                         onDragEnd={() => setDraggingCard(null)}
@@ -1223,7 +1239,7 @@ export const GameTable: React.FC<GameTableProps> = ({
 
       {/* Exiled Power-Ups Modal */}
       {showExiledModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/80 p-4">
           <div className="pixel-panel w-full max-w-xl border-[#FF2A55] p-5">
             <div className="flex items-center justify-between border-b-2 border-[#2B2B3D] pb-3">
               <h3 className="font-pixel text-xs text-[#FF2A55]">
@@ -1283,7 +1299,7 @@ export const GameTable: React.FC<GameTableProps> = ({
       {isChoiceForMe &&
         gameState.pendingChoice &&
         gameState.pendingChoice.type !== 'POWER_UP_PICK' && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/80 p-4">
             <div className="pixel-panel w-full max-w-2xl p-5">
               {(gameState.pendingChoice.type === 'DONATION_PICK_TARGET' ||
                 gameState.pendingChoice.type === 'REVEAL_PICK_TARGET') && (
@@ -1472,7 +1488,7 @@ export const GameTable: React.FC<GameTableProps> = ({
 
       {/* GAME OVER Overlay */}
       {gameState.phase === 'GAME_OVER' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/85 p-4">
           <div className="pixel-panel w-full max-w-md space-y-5 p-6 text-center">
             <div className="flex justify-center">
               <CardArtwork type="BOMB" scale={2} />

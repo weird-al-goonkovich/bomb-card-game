@@ -26,7 +26,7 @@ export const CompendiumModal: React.FC<CompendiumModalProps> = ({ onClose }) => 
   const puMeta = POWER_UP_METADATA[selectedPowerUp];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-6">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/85 p-3 sm:p-6">
       <div className="pixel-panel flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden border-[#FFD700] p-4 sm:p-5">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2B2B3D] pb-3">

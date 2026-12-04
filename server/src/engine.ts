@@ -649,6 +649,7 @@ export function ensureDrawPileAvailable(state: ServerGameState): boolean {
   return false;
 }
 
+
 function drawTopCard(
   state: ServerGameState,
   player: ServerPlayer
@@ -695,6 +696,7 @@ function checkWinCondition(state: ServerGameState): boolean {
   }
   return false;
 }
+
 
 function openReactionWindow(
   state: ServerGameState,
@@ -1746,9 +1748,15 @@ function eliminatePlayer(state: ServerGameState, victim: ServerPlayer): void {
     }
   }
 
-  // Remove victim's remaining queued draws and packs
+  // Remove victim's remaining queued draws and packs, and clear any stale pendingChoice/reaction
   state.drawQueue = state.drawQueue.filter((q) => q.playerId !== victim.id);
   state.packQueue = state.packQueue.filter((q) => q.playerId !== victim.id);
+  if (state.pendingChoice?.actorId === victim.id) {
+    state.pendingChoice = null;
+  }
+  state.reactionEligiblePlayerIds = state.reactionEligiblePlayerIds.filter(
+    (id) => id !== victim.id
+  );
 
   addLog(state, `${victim.name} WAS ELIMINATED BY A BOMB!`, 'danger');
   state.callbacks.onBanner?.(`${victim.name} ELIMINATED!`, 'danger');
@@ -1836,6 +1844,7 @@ function processPackQueue(state: ServerGameState): boolean {
   }
   return false;
 }
+
 
 function applySkipOrBlockTargets(
   state: ServerGameState,
@@ -2777,6 +2786,34 @@ export function handleTurnTimeout(state: ServerGameState): boolean {
       endTurn(state, activeId);
       return true;
     }
+  }
+
+  return false;
+}
+
+/**
+ * Prevents soft-locks when a human player disconnects or leaves mid-match
+ * while holding a PENDING_CHOICE or blocking a REACTION_PHASE.
+ */
+export function handlePlayerDisconnect(
+  state: ServerGameState,
+  playerId: string
+): boolean {
+  if (state.phase === 'LOBBY' || state.phase === 'GAME_OVER') return false;
+
+  if (state.phase === 'PENDING_CHOICE' && state.pendingChoice?.actorId === playerId) {
+    addLog(state, 'PLAYER DISCONNECTED MID-CHOICE - AUTO-RESOLVING', 'system');
+    return handleTurnTimeout(state);
+  }
+
+  if (
+    state.phase === 'REACTION_PHASE' &&
+    state.reactionEligiblePlayerIds.includes(playerId) &&
+    !state.reactionAcceptedIds.includes(playerId)
+  ) {
+    addLog(state, 'PLAYER DISCONNECTED IN REACTION WINDOW - AUTO-PASSING', 'system');
+    acceptReaction(state, playerId);
+    return true;
   }
 
   return false;
