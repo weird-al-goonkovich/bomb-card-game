@@ -38,6 +38,7 @@ export interface ServerPlayer {
   blocked: boolean;
   smokeScreened: boolean;
   minimalistShield: boolean;
+  fortifyCharges: number;
   attachedTimeBomb: AttachedTimeBomb | null;
   powerUps: PowerUpId[];
   quickDrawUsedThisTurn: boolean;
@@ -146,10 +147,6 @@ export type InternalPendingChoice =
     }
   | {
       type: 'SLEIGHT_SWAP_PICK';
-      actorId: string;
-    }
-  | {
-      type: 'FORTIFY_EXILE_PICK';
       actorId: string;
     };
 
@@ -294,12 +291,10 @@ export function isChaosMode(state: ServerGameState): boolean {
 }
 
 export function getMaxPowerUpSlots(
-  state: ServerGameState,
-  player: ServerPlayer | undefined
+  _state: ServerGameState,
+  _player: ServerPlayer | undefined
 ): number {
-  if (!player || !isChaosMode(state)) return 3;
-  // FORTIFY expands tray to 4 slots (cannot be copied by MIMIC!)
-  return player.powerUps.includes('FORTIFY') ? 4 : 3;
+  return 3;
 }
 
 export function getEffectivePowerUpCount(
@@ -315,7 +310,6 @@ export function getEffectivePowerUpCount(
       count += 1;
     } else if (
       pid === 'MIMIC' &&
-      targetId !== 'FORTIFY' &&
       i > 0 &&
       player.powerUps[i - 1] === targetId
     ) {
@@ -445,6 +439,7 @@ export function addPlayer(
     blocked: false,
     smokeScreened: false,
     minimalistShield: false,
+    fortifyCharges: 0,
     attachedTimeBomb: null,
     powerUps: [],
     quickDrawUsedThisTurn: false,
@@ -633,6 +628,7 @@ export function startGame(state: ServerGameState): EngineActionResult {
     player.blocked = false;
     player.smokeScreened = false;
     player.minimalistShield = false;
+    player.fortifyCharges = 0;
     player.attachedTimeBomb = null;
     player.hand = [];
     player.powerUps = [];
@@ -804,7 +800,12 @@ function getPowerSiphonTargets(
   actorId: string
 ): Array<{ playerId: string; powerUps: PowerUpId[] }> {
   return getAlivePlayers(state)
-    .filter((p) => p.id !== actorId && p.powerUps.length > 0)
+    .filter(
+      (p) =>
+        p.id !== actorId &&
+        p.powerUps.length > 0 &&
+        !hasPowerUp(state, p, 'FORTIFY')
+    )
     .map((p) => ({ playerId: p.id, powerUps: [...p.powerUps] }));
 }
 
@@ -2440,6 +2441,7 @@ function eliminatePlayer(
   victim.skipDraw = false;
   victim.smokeScreened = false;
   victim.minimalistShield = false;
+  victim.fortifyCharges = 0;
   if (victim.attachedTimeBomb) {
     state.discardPile.push(victim.attachedTimeBomb.card);
     victim.attachedTimeBomb = null;
@@ -2747,6 +2749,30 @@ function executeCardEffect(
 ): void {
   const actor = getPlayer(state, actorId);
   const target = getPlayer(state, targetId);
+
+  // FORTIFY (Fortress Protocol): recharging Bunker Shield auto-blocks non-Bomb targeted aggressive attacks!
+  if (
+    target &&
+    target.alive &&
+    target.id !== actorId &&
+    target.fortifyCharges > 0 &&
+    (card.type === 'SKIP' ||
+      card.type === 'BLOCK' ||
+      card.type === 'GRAB' ||
+      card.type === 'DONATION' ||
+      card.type === 'BURN')
+  ) {
+    target.fortifyCharges -= 1;
+    state.discardPile.push(card);
+    emitPowerUpTrigger(state, target, 'FORTIFY', 'FORTIFIED!');
+    addLog(
+      state,
+      `${target.name}'S FORTIFY BUNKER SHIELD BLOCKED ${CARD_METADATA[card.type].label}! (${target.fortifyCharges} CHARGE(S) LEFT)`,
+      'booster'
+    );
+    afterStackResolved(state);
+    return;
+  }
 
   switch (card.type) {
     case 'SKIP': {
@@ -3144,20 +3170,6 @@ function executeCardEffect(
   }
 }
 
-function checkFortifyOverflow(state: ServerGameState, player: ServerPlayer): boolean {
-  const maxSlots = getMaxPowerUpSlots(state, player);
-  if (player.powerUps.length > maxSlots) {
-    state.phase = 'PENDING_CHOICE';
-    state.pendingChoice = {
-      type: 'FORTIFY_EXILE_PICK',
-      actorId: player.id,
-    };
-    resetTurnDeadline(state);
-    return true;
-  }
-  return false;
-}
-
 function completePowerSiphonSteal(
   state: ServerGameState,
   stealer: ServerPlayer,
@@ -3188,15 +3200,18 @@ function completePowerSiphonSteal(
 
   victim.powerUps.splice(idx, 1);
   stealer.powerUps.push(powerUpId);
+  if (powerUpId === 'FORTIFY' || powerUpId === 'MIMIC') {
+    stealer.fortifyCharges = Math.max(
+      stealer.fortifyCharges,
+      getEffectivePowerUpCount(state, stealer, 'FORTIFY')
+    );
+  }
   if (sourceCard) state.discardPile.push(sourceCard);
   addLog(
     state,
     `${stealer.name} SIPHONED ${POWER_UP_METADATA[powerUpId].name} FROM ${victim.name}!`,
     'booster'
   );
-  // If victim lost FORTIFY while holding 4 Power-Ups -> they now hold 3 (fine).
-  // Wait: if victim had 4 Power-Ups including FORTIFY and lost FORTIFY, they now have 3 (within limit)!
-  if (checkFortifyOverflow(state, victim)) return;
   afterStackResolved(state);
 }
 
@@ -3298,22 +3313,15 @@ export function submitChoice(
       }
       if (choice.sourceCard) state.discardPile.push(choice.sourceCard);
       state.pendingChoice = null;
-      if (checkFortifyOverflow(state, stealer)) return { ok: true };
-      afterStackResolved(state);
-      return { ok: true };
-    }
-
-    case 'FORTIFY_EXILE_PICK': {
-      const actor = getPlayer(state, choice.actorId);
-      const replaceId = payload.replacePowerUpId ?? payload.powerUpId;
-      if (!actor || !replaceId || !actor.powerUps.includes(replaceId)) {
-        return { ok: false, error: 'SELECT 1 POWER-UP TO EXILE DOWN TO 3 SLOTS' };
+      if (choice.stolenPowerUpId === 'FORTIFY' || choice.stolenPowerUpId === 'MIMIC') {
+        stealer.fortifyCharges = Math.max(
+          stealer.fortifyCharges,
+          getEffectivePowerUpCount(state, stealer, 'FORTIFY')
+        );
       }
-      const idx = actor.powerUps.indexOf(replaceId);
-      actor.powerUps.splice(idx, 1);
-      state.exiledPowerUps.push(replaceId);
-      emitPowerUpTrigger(state, actor, replaceId, 'EXILED!', true);
-      state.pendingChoice = null;
+      if (!hasPowerUp(state, stealer, 'FORTIFY')) {
+        stealer.fortifyCharges = 0;
+      }
       afterStackResolved(state);
       return { ok: true };
     }
@@ -3365,9 +3373,17 @@ export function submitChoice(
       state.powerUpPile.push(...unchosen);
       shuffleArray(state.powerUpPile, state.rng);
 
+      if (chosenId === 'FORTIFY' || chosenId === 'MIMIC') {
+        actor.fortifyCharges = Math.max(
+          actor.fortifyCharges,
+          getEffectivePowerUpCount(state, actor, 'FORTIFY')
+        );
+      }
+      if (!hasPowerUp(state, actor, 'FORTIFY')) {
+        actor.fortifyCharges = 0;
+      }
       if (choice.sourceCard) state.discardPile.push(choice.sourceCard);
       state.pendingChoice = null;
-      if (checkFortifyOverflow(state, actor)) return { ok: true };
       afterStackResolved(state);
       return { ok: true };
     }
@@ -3793,12 +3809,6 @@ export function handleTurnTimeout(state: ServerGameState): boolean {
         submitChoice(state, c.actorId, { replacePowerUpId: p?.powerUps[0] });
         return true;
       }
-      case 'FORTIFY_EXILE_PICK': {
-        const p = getPlayer(state, c.actorId);
-        const lastSlot = p && p.powerUps.length > 0 ? p.powerUps[p.powerUps.length - 1] : undefined;
-        submitChoice(state, c.actorId, { replacePowerUpId: lastSlot });
-        return true;
-      }
       case 'TIME_THIEF_PICK': {
         submitChoice(state, c.actorId, {
           sourcePlayerId: c.afflictedPlayerIds[0],
@@ -3956,6 +3966,10 @@ function onTurnStart(state: ServerGameState, player: ServerPlayer): void {
     addLog(state, `LUCKY SEVEN DREW ${l7} EXTRA CARD(S) FOR ${player.name}!`, 'booster');
   }
 
+  // FORTIFY (Fortress Protocol): recharge Bunker Shield charges at start of every turn!
+  const fortMax = getEffectivePowerUpCount(state, player, 'FORTIFY');
+  player.fortifyCharges = fortMax;
+
   // CHAOS_CORE: every 3rd turn start (2nd with MIMIC) opens a free 3-card pack
   const coreCount = getEffectivePowerUpCount(state, player, 'CHAOS_CORE');
   if (coreCount > 0) {
@@ -4030,6 +4044,7 @@ export function serializeForPlayer(
       blocked: p.blocked,
       smokeScreened: p.smokeScreened,
       minimalistShield: p.minimalistShield,
+      fortifyCharges: p.fortifyCharges,
       attachedTimeBomb: p.attachedTimeBomb
         ? {
             ticksRemaining: p.attachedTimeBomb.ticksRemaining,
@@ -4204,13 +4219,6 @@ export function serializeForPlayer(
             discardTop: { ...top },
           };
         }
-        break;
-      }
-      case 'FORTIFY_EXILE_PICK': {
-        sanitizedChoice = {
-          type: 'FORTIFY_EXILE_PICK',
-          actorId: c.actorId,
-        };
         break;
       }
     }

@@ -1470,12 +1470,18 @@ const POWER_UPS: PowerUpDef[] = [
   {
     id: 'FORTIFY', rarity: 'RARE', accent: '#FFD700', badge: 'FORT',
     draw: (c, r) => {
-      c.fillRect(18, 32, 35, 32, r.dark);
-      c.strokeRect(18, 32, 35, 32, r.bright);
-      c.fillRect(18, 24, 8, 8, r.bright);
-      c.fillRect(31, 24, 9, 8, r.bright);
-      c.fillRect(45, 24, 8, 8, r.bright);
-      c.drawText3x5(30, 46, '+1', hex('#FFFFFF'));
+      // Reinforced glowing pixel fortress bunker shield
+      c.fillPolygon([[15, 22], [55, 22], [53, 52], [35, 68], [17, 52]], hex('#1E293B'));
+      c.fillPolygon([[19, 26], [51, 26], [49, 49], [35, 63], [21, 49]], r.dark);
+      // Battlement turrets along top rim
+      c.fillRect(16, 18, 9, 7, r.bright);
+      c.fillRect(31, 18, 9, 7, r.bright);
+      c.fillRect(46, 18, 9, 7, r.bright);
+      // Glowing cyan energy core & armored crossbars
+      c.fillRect(22, 41, 27, 5, r.bright);
+      c.fillRect(33, 28, 5, 31, r.bright);
+      c.fillCircle(35, 43, 7, hex('#00F0FF'));
+      c.fillCircle(35, 43, 3, hex('#FFFFFF'));
     },
   },
 ];

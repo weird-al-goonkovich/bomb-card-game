@@ -250,10 +250,6 @@ export function runBotStep(state: ServerGameState): boolean {
         submitChoice(state, bot.id, { replacePowerUpId: bot.powerUps[0] });
         return true;
       }
-      case 'FORTIFY_EXILE_PICK': {
-        submitChoice(state, bot.id, { replacePowerUpId: bot.powerUps[0] });
-        return true;
-      }
     }
   }
 
@@ -302,7 +298,11 @@ export function runBotStep(state: ServerGameState): boolean {
       if (
         c.type === 'POWER_SIPHON' &&
         !state.players.some(
-          (p) => p.alive && p.id !== bot.id && p.powerUps.length > 0
+          (p) =>
+            p.alive &&
+            p.id !== bot.id &&
+            p.powerUps.length > 0 &&
+            !hasPowerUp(state, p, 'FORTIFY')
         )
       ) {
         return false;

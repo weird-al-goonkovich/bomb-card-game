@@ -193,10 +193,6 @@ export type SanitizedPendingChoice =
       type: 'SLEIGHT_SWAP_PICK';
       actorId: string;
       discardTop: CardInstance;
-    }
-  | {
-      type: 'FORTIFY_EXILE_PICK';
-      actorId: string;
     };
 
 export interface PlayerPublicView {
@@ -211,6 +207,7 @@ export interface PlayerPublicView {
   blocked: boolean;
   smokeScreened?: boolean;
   minimalistShield?: boolean;
+  fortifyCharges?: number;
   attachedTimeBomb: { ticksRemaining: number; sourcePlayerId: string } | null;
   powerUps: PowerUpId[];
   maxPowerUpSlots: number;
@@ -316,7 +313,7 @@ export interface ClientToServerEvents {
     ack?: (res: RoomActionAck) => void
   ) => void;
   'room:applyPreset': (
-    payload: { preset: 'STANDARD' | 'CHAOS' | 'RESET' },
+    payload: { preset: 'STANDARD' | 'CHAOS' | 'QUICK_80' | 'RESET' },
     ack?: (res: RoomActionAck) => void
   ) => void;
   'room:autoScaleDeck': (ack?: (res: RoomActionAck) => void) => void;

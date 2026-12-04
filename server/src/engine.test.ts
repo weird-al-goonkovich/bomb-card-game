@@ -5,8 +5,11 @@ import {
   OG_CHAOS_DECK_200,
   OG_CLASSIC_DECK_200,
   POWER_UP_METADATA,
+  QUICK_CHAOS_DECK_80,
+  QUICK_CLASSIC_DECK_80,
   autoScaleDeckConfig,
   createDefaultDeckConfig,
+  createQuickDeckConfig,
   getRootThreat,
   validateDeckConfig,
   type CardInstance,
@@ -1171,9 +1174,9 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     // P2 (killer with BOUNTY_HUNTER) salvaged 2 cards from P3!
     expect(pl2.hand.length).toBeGreaterThanOrEqual(2);
 
-    // FORTIFY expands slots to 4!
-    pl1.powerUps = ['FORTIFY', 'CARD_SHARK', 'SCAVENGER', 'BOMB_RADAR'];
-    expect(serializeForPlayer(state, p1).players.find((p) => p.id === p1)?.maxPowerUpSlots).toBe(4);
+    // FORTIFY keeps tray capped at 3 slots (reworked to Fortress Protocol)
+    pl1.powerUps = ['FORTIFY', 'CARD_SHARK', 'SCAVENGER'];
+    expect(serializeForPlayer(state, p1).players.find((p) => p.id === p1)?.maxPowerUpSlots).toBe(3);
   });
 
   it('33. OG 200-Card Default Decks sum to exactly 200 in both CLASSIC & CHAOS and scale safely for 8 players', () => {
@@ -1270,34 +1273,110 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(state.phase).toBe('ACTION_PHASE');
   });
 
-  it('35. Active Power-Up validation (WIRE_CUTTER <2 cards, TIME_THIEF no target) and FORTIFY overflow auto-exile on timeout', () => {
-    const { state, ids } = setupActiveGame(2, 'CHAOS');
+  it('35. Reworked FORTIFY (Fortress Protocol): POWER_SIPHON immunity, recharging Bunker Shield (2 with MIMIC), blocks non-Bomb attacks, does NOT block BOMB/TIME_BOMB, never self-exiles', () => {
+    const { state, ids } = setupActiveGame(3, 'CHAOS');
     const [p1, p2] = ids;
     const pl1 = getPlayer(state, p1)!;
     const pl2 = getPlayer(state, p2)!;
+    state.drawPile = Array.from({ length: 15 }, (_, i) => card(`d_${i}`, 'DRAW'));
 
-    // WIRE_CUTTER rejected with < 2 cards
+    // WIRE_CUTTER rejected with < 2 cards; TIME_THIEF rejected with no attached TIME_BOMB
     pl2.powerUps = ['WIRE_CUTTER'];
     pl2.hand = [card('only1', 'DRAW')];
     pl1.hand = [card('b_wc_err', 'BOMB')];
     expect(playCard(state, p1, 'b_wc_err').ok).toBe(true);
     expect(activatePowerUp(state, p2, 'WIRE_CUTTER').ok).toBe(false);
+    pl2.hand.push(card('def_wc_ok', 'DEFUSE'));
+    expect(reactCard(state, p2, 'def_wc_ok').ok).toBe(true);
+
+    pl1.powerUps = ['TIME_THIEF'];
+    expect(activatePowerUp(state, p1, 'TIME_THIEF').ok).toBe(false);
+
+    // FORTIFY + MIMIC on P2: immune to POWER_SIPHON + 2 Bunker Shield charges!
+    pl2.powerUps = ['FORTIFY', 'MIMIC'];
+    pl2.fortifyCharges = 2;
+    pl1.powerUps = [];
+    pl1.hand = [
+      card('siph_f', 'POWER_SIPHON'),
+      card('sk_f', 'SKIP'),
+      card('blk_f', 'BLOCK'),
+      card('tb_f', 'TIME_BOMB'),
+    ];
+    // POWER_SIPHON cannot target FORTIFY-protected tray!
+    expect(playCard(state, p1, 'siph_f').ok).toBe(false);
+
+    // SKIP is auto-blocked by Bunker Shield (charge 2 -> 1), FORTIFY does NOT exile!
+    expect(playCard(state, p1, 'sk_f').ok).toBe(true);
     expect(acceptReaction(state, p2).ok).toBe(true);
+    expect(pl2.skipDraw).toBe(false);
+    expect(pl2.fortifyCharges).toBe(1);
+    expect(pl2.powerUps).toContain('FORTIFY');
 
-    // Reset for TIME_THIEF & FORTIFY checks
-    const g2 = setupActiveGame(2, 'CHAOS');
-    const [a1] = g2.ids;
-    const pa1 = getPlayer(g2.state, a1)!;
-    pa1.powerUps = ['TIME_THIEF'];
-    expect(activatePowerUp(g2.state, a1, 'TIME_THIEF').ok).toBe(false);
+    // BLOCK is auto-blocked by 2nd Bunker Shield (charge 1 -> 0)
+    expect(playCard(state, p1, 'blk_f').ok).toBe(true);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+    expect(pl2.blocked).toBe(false);
+    expect(pl2.fortifyCharges).toBe(0);
 
-    // FORTIFY_EXILE_PICK auto-exiles slot 4 on turn timeout
-    pa1.powerUps = ['CARD_SHARK', 'SCAVENGER', 'BOMB_RADAR', 'QUICK_DRAW'];
-    g2.state.phase = 'PENDING_CHOICE';
-    g2.state.pendingChoice = { type: 'FORTIFY_EXILE_PICK', actorId: a1 };
-    expect(handleTurnTimeout(g2.state)).toBe(true);
-    expect(pa1.powerUps).toEqual(['CARD_SHARK', 'SCAVENGER', 'BOMB_RADAR']);
-    expect(g2.state.exiledPowerUps).toContain('QUICK_DRAW');
-    expect(g2.state.phase).toBe('ACTION_PHASE');
+    // FORTIFY does NOT block TIME_BOMB (or BOMB) even with charges!
+    pl2.fortifyCharges = 2;
+    expect(playCard(state, p1, 'tb_f').ok).toBe(true);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+    expect(pl2.attachedTimeBomb?.ticksRemaining).toBe(3);
+    expect(pl2.fortifyCharges).toBe(2); // untouched!
+
+    // Turn start recharges Bunker Shield back to 2 (FORTIFY + MIMIC)!
+    pl2.fortifyCharges = 0;
+    expect(endTurn(state, p1).ok).toBe(true);
+    expect(pl2.fortifyCharges).toBe(2);
+    expect(pl2.powerUps).toEqual(['FORTIFY', 'MIMIC']);
+  });
+
+  it('36. REVEAL emits full CardInstance[] strictly to caster (or mirror defender), clears at turn end, and QUICK_80 / 400-card cap validate', () => {
+    const sum = (cfg: Record<string, number>) =>
+      Object.values(cfg).reduce((acc, n) => acc + n, 0);
+    expect(sum(QUICK_CLASSIC_DECK_80)).toBe(80);
+    expect(sum(QUICK_CHAOS_DECK_80)).toBe(80);
+    expect(sum(createQuickDeckConfig('CLASSIC'))).toBe(80);
+    expect(sum(createQuickDeckConfig('CHAOS'))).toBe(80);
+    // 350-card custom deck is valid under the 400-card cap
+    const bigDeck = { ...OG_CHAOS_DECK_200, DRAW: 159 };
+    expect(validateDeckConfig(bigDeck, 4, 'CHAOS').valid).toBe(true);
+
+    const { state, ids } = setupActiveGame(3, 'CLASSIC');
+    const [p1, p2, p3] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+    state.drawPile = Array.from({ length: 10 }, (_, i) => card(`d_${i}`, 'DRAW'));
+
+    pl1.hand = [card('rev_1', 'REVEAL'), card('p1_secret', 'BOMB')];
+    pl2.hand = [card('p2_c1', 'DEFUSE'), card('p2_c2', 'TIME_BOMB')];
+
+    // P1 reveals P2 -> ONLY P1 sees P2's full CardInstance[] (P3 sees undefined!)
+    expect(playCard(state, p1, 'rev_1', p2).ok).toBe(true);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+    const viewP1 = serializeForPlayer(state, p1);
+    const viewP3 = serializeForPlayer(state, p3);
+    expect(viewP1.players.find((p) => p.id === p2)?.revealedHand).toEqual([
+      { id: 'p2_c1', type: 'DEFUSE' },
+      { id: 'p2_c2', type: 'TIME_BOMB' },
+    ]);
+    expect(viewP3.players.find((p) => p.id === p2)?.revealedHand).toBeUndefined();
+
+    // Clears automatically when P1's turn ends!
+    expect(endTurn(state, p1).ok).toBe(true);
+    expect(
+      serializeForPlayer(state, p1).players.find((p) => p.id === p2)?.revealedHand
+    ).toBeUndefined();
+
+    // MIRROR on REVEAL reveals caster's hand to the defender instead!
+    pl2.hand = [card('rev_2', 'REVEAL')];
+    pl1.hand = [card('m_rev', 'MIRROR'), card('p1_kept', 'BOMB')];
+    expect(playCard(state, p2, 'rev_2', p1).ok).toBe(true);
+    expect(reactCard(state, p1, 'm_rev').ok).toBe(true);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+    expect(
+      serializeForPlayer(state, p1).players.find((p) => p.id === p2)?.revealedHand
+    ).toEqual([]);
   });
 });

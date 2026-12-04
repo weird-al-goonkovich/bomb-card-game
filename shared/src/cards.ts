@@ -516,6 +516,70 @@ export const OG_CHAOS_DECK_200: DeckConfig = {
   POWER_SIPHON: 5,
 };
 
+export const QUICK_CLASSIC_DECK_80: DeckConfig = {
+  BOMB: 8,
+  TIME_BOMB: 3,
+  DEFUSE: 8,
+  MIRROR: 7,
+  DISABLE: 6,
+  SKIP: 4,
+  BLOCK: 4,
+  GRAB: 4,
+  DONATION: 3,
+  REVEAL: 2,
+  BURN: 3,
+  SHUFFLE: 3,
+  REVERSE: 4,
+  SEARCH: 3,
+  JUNKYARD: 2,
+  SALVAGE: 2,
+  DRAW: 4,
+  DOUBLE_DRAW: 3,
+  TRIPLE_DRAW: 2,
+  ULTRA_DRAW: 1,
+  UNIVERSAL_DRAW: 2,
+  RESET: 2,
+  POWER_UP: 0,
+  MEGA_PACK: 0,
+  SUPPLY_DROP: 0,
+  POWER_SIPHON: 0,
+}; // Exact total: 80
+
+export const QUICK_CHAOS_DECK_80: DeckConfig = {
+  BOMB: 7,
+  TIME_BOMB: 3,
+  DEFUSE: 7,
+  MIRROR: 6,
+  DISABLE: 5,
+  SKIP: 3,
+  BLOCK: 3,
+  GRAB: 3,
+  DONATION: 2,
+  REVEAL: 2,
+  BURN: 3,
+  SHUFFLE: 2,
+  REVERSE: 3,
+  SEARCH: 3,
+  JUNKYARD: 2,
+  SALVAGE: 2,
+  DRAW: 3,
+  DOUBLE_DRAW: 3,
+  TRIPLE_DRAW: 2,
+  ULTRA_DRAW: 1,
+  UNIVERSAL_DRAW: 1,
+  RESET: 2,
+  POWER_UP: 6,
+  MEGA_PACK: 2,
+  SUPPLY_DROP: 2,
+  POWER_SIPHON: 2,
+}; // Exact total: 80
+
+export function createQuickDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
+  return mode === 'CLASSIC'
+    ? { ...QUICK_CLASSIC_DECK_80 }
+    : { ...QUICK_CHAOS_DECK_80 };
+}
+
 export function createDefaultDeckConfig(mode: GameMode = 'CHAOS'): DeckConfig {
   return mode === 'CLASSIC'
     ? { ...OG_CLASSIC_DECK_200 }
@@ -585,9 +649,9 @@ export function validateDeckConfig(
       `Need at least ${requiredTotalCards} total cards for ${effectivePlayers} players (currently ${totalCards})`
     );
   }
-  if (totalCards > 300) {
+  if (totalCards > 400) {
     errors.push(
-      `Total deck size cannot exceed 300 cards (currently ${totalCards})`
+      `Total deck size cannot exceed 400 cards (currently ${totalCards})`
     );
   }
 

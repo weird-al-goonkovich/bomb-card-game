@@ -19,7 +19,7 @@ interface DeckEditorProps {
   gameMode: GameMode;
   isHost: boolean;
   onChange: (next: DeckConfig) => void;
-  onPreset: (preset: 'STANDARD' | 'CHAOS' | 'RESET') => void;
+  onPreset: (preset: 'STANDARD' | 'CHAOS' | 'QUICK_80' | 'RESET') => void;
   onAutoScale: () => void;
 }
 
@@ -57,8 +57,13 @@ export const DeckEditor: React.FC<DeckEditorProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#232333] pb-3">
         <div className="space-y-1">
-          <div className="font-pixel text-[10px] text-[#00F0FF]">
-            TOTAL CARDS: {validation.totalCards} / 300 ({gameMode} MODE)
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="border-2 border-[#00F0FF] bg-[#081A22] px-2.5 py-1 font-pixel text-[10px] text-[#00F0FF]">
+              TOTAL: {validation.totalCards} CARDS
+            </span>
+            <span className="font-pixel text-[8px] text-slate-400">
+              MAX 400 ({gameMode} MODE)
+            </span>
           </div>
           <div className="font-retro text-lg text-slate-300">
             BOMBS: {deckConfig.BOMB} (MIN 1) | NON-BOMBS:{' '}
@@ -70,26 +75,26 @@ export const DeckEditor: React.FC<DeckEditorProps> = ({
           <button
             type="button"
             disabled={!isHost}
-            onClick={onAutoScale}
+            onClick={() => onPreset('STANDARD')}
+            className="pixel-btn bg-[#081A22] px-3 py-2 text-[9px] text-[#00F0FF]"
+          >
+            OG 200 (DEFAULT)
+          </button>
+          <button
+            type="button"
+            disabled={!isHost}
+            onClick={() => onPreset('QUICK_80')}
             className="pixel-btn bg-[#241B03] px-3 py-2 text-[9px] text-[#FFD700]"
           >
-            AUTO-SCALE FOR {Math.max(2, playerCount)}P
+            QUICK 80
           </button>
           <button
             type="button"
             disabled={!isHost}
-            onClick={() => onPreset('STANDARD')}
-            className="pixel-btn bg-[#101016] px-3 py-2 text-[9px] text-[#00F0FF]"
+            onClick={onAutoScale}
+            className="pixel-btn bg-[#101016] px-3 py-2 text-[9px] text-[#39FF14]"
           >
-            STANDARD
-          </button>
-          <button
-            type="button"
-            disabled={!isHost}
-            onClick={() => onPreset('CHAOS')}
-            className="pixel-btn bg-[#101016] px-3 py-2 text-[9px] text-[#FF2A55]"
-          >
-            CHAOS
+            AUTO-SCALE ({Math.max(2, playerCount)}P)
           </button>
           <button
             type="button"

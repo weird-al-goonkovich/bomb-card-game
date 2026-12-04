@@ -9,6 +9,7 @@ import { Server, type Socket } from 'socket.io';
 import {
   createChaosDeckConfig,
   createDefaultDeckConfig,
+  createQuickDeckConfig,
   type ClientToServerEvents,
   type ServerToClientEvents,
 } from '@bomb/shared';
@@ -52,7 +53,7 @@ app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     game: 'BOMB!',
-    version: '4.0.1',
+    version: '4.0.2',
     rooms: rooms.size,
     timestamp: Date.now(),
   });
@@ -512,7 +513,9 @@ io.on('connection', (socket) => {
     }
     const mode = record.state.settings.gameMode;
     const cfg =
-      preset === 'CHAOS'
+      preset === 'QUICK_80'
+        ? createQuickDeckConfig(mode)
+        : preset === 'CHAOS'
         ? createChaosDeckConfig(mode)
         : createDefaultDeckConfig(mode);
     const res = updateDeckConfig(record.state, cfg);
@@ -578,6 +581,7 @@ io.on('connection', (socket) => {
       p.attachedTimeBomb = null;
       p.smokeScreened = false;
       p.minimalistShield = false;
+      p.fortifyCharges = 0;
     }
     syncRoom(record);
     ack?.({ ok: true });

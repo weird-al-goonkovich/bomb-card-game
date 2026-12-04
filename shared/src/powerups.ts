@@ -609,11 +609,11 @@ export const POWER_UP_METADATA: Record<PowerUpId, PowerUpMetadata> = {
     id: 'FORTIFY',
     name: 'FORTIFY',
     shortName: 'FORTIFY',
-    rarity: 'COMMON',
-    color: '#38BDF8',
+    rarity: 'RARE',
+    color: '#FFD700',
     oneUse: false,
     description:
-      'Expands your Power-Up tray from 3 slots to 4 slots while equipped (cannot be copied by MIMIC; if lost while holding 4, permanently exile 1 down to 3).',
-    callout: '4 SLOTS!',
+      'FORTRESS PROTOCOL: Your tray is immune to POWER SIPHON. Grants 1 recharging Bunker Shield charge on equip & each turn start (2 with MIMIC) that auto-blocks SKIP, BLOCK, GRAB, DONATION, or BURN without exiling.',
+    callout: 'FORTIFIED!',
   },
 };

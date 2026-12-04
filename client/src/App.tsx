@@ -254,7 +254,7 @@ export default function App() {
     socketRef.current?.emit('room:updateDeck', { deckConfig: next });
   };
 
-  const handleDeckPreset = (preset: 'STANDARD' | 'CHAOS' | 'RESET') => {
+  const handleDeckPreset = (preset: 'STANDARD' | 'CHAOS' | 'QUICK_80' | 'RESET') => {
     socketRef.current?.emit('room:applyPreset', { preset });
   };
 
@@ -289,7 +289,7 @@ export default function App() {
 
         <div className="pixel-panel relative z-10 w-full max-w-lg p-6">
           <div className="pointer-events-none fixed bottom-2 right-3 z-20 font-pixel text-[10px] text-slate-500/75">
-            v4.0.1
+            v4.0.2
           </div>
           <div className="flex items-center justify-between border-b-2 border-[#2B2B3D] pb-4">
             <div className="flex items-center gap-3">
