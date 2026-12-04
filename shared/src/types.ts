@@ -1,4 +1,6 @@
-import type { PowerUpId } from './powerups.js';
+import type { PowerUpEdition, PowerUpId, PowerUpInstance } from './powerups.js';
+
+export type { PowerUpEdition, PowerUpInstance };
 
 export const CORE_CARD_TYPES = [
   'BOMB',
@@ -50,12 +52,14 @@ export type CardGroup =
   | 'BOOSTER';
 
 export type GameMode = 'CLASSIC' | 'CHAOS';
+export type EditionRate = 'OFF' | 'STANDARD' | 'HIGH' | 'ALL';
 
 export interface RoomSettings {
   gameMode: GameMode;
   maxPlayers: number; // 2..8, default 8
   reactionTimerSec: number; // 3..30, default 8
   turnTimerSec: number; // 0 (off) or 15..60, default 30
+  editionRate: EditionRate; // Chaos mode edition roll rate, default 'STANDARD'
 }
 
 export interface AttachedTimeBomb {
@@ -161,7 +165,7 @@ export type SanitizedPendingChoice =
       type: 'POWER_UP_PICK';
       actorId: string;
       packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE';
-      options?: PowerUpId[];
+      options?: PowerUpInstance[];
       optionCount: number;
       needsReplace: boolean;
       maxSlots: number;
@@ -169,14 +173,20 @@ export type SanitizedPendingChoice =
   | {
       type: 'POWER_SIPHON_PICK';
       actorId: string;
-      targets: Array<{ playerId: string; powerUps: PowerUpId[] }>;
+      targets: Array<{ playerId: string; powerUps: PowerUpInstance[] }>;
       isMirroredResolution?: boolean;
     }
   | {
       type: 'POWER_SIPHON_REPLACE';
       actorId: string;
-      stolenPowerUpId: PowerUpId;
+      stolenPowerUp: PowerUpInstance;
       fromPlayerId: string;
+    }
+  | {
+      type: 'EXILE_EXCESS_POWERUP';
+      actorId: string;
+      maxSlots: number;
+      excessCount: number;
     }
   | {
       type: 'TIME_THIEF_PICK';
@@ -209,7 +219,7 @@ export interface PlayerPublicView {
   minimalistShield?: boolean;
   fortifyCharges?: number;
   attachedTimeBomb: { ticksRemaining: number; sourcePlayerId: string } | null;
-  powerUps: PowerUpId[];
+  powerUps: PowerUpInstance[];
   maxPowerUpSlots: number;
   bypassRemaining?: number;
   overclockPlaysRemaining?: number;
@@ -240,7 +250,7 @@ export interface SanitizedGameState {
   discardTop: CardInstance | null;
   discardHistory: CardInstance[];
   powerUpPileCount: number;
-  exiledPowerUps: PowerUpId[];
+  exiledPowerUps: PowerUpInstance[];
   bombRadarAlert: boolean;
   cardCounterInfo?: CardCounterInfo;
   myHand: CardInstance[];
@@ -355,6 +365,7 @@ export interface ServerToClientEvents {
     powerUpId: PowerUpId;
     label: string;
     exiled?: boolean;
+    edition?: PowerUpEdition;
   }) => void;
   'banner:notify': (payload: {
     message: string;

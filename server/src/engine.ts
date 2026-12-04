@@ -13,16 +13,27 @@ import {
   type AttachedTimeBomb,
   type CardCounterInfo,
   type CardInstance,
+  type CardType,
   type ChoiceSubmissionPayload,
   type CombatLogEntry,
   type DeckConfig,
+  type EditionRate,
   type GamePhase,
   type PlayerPublicView,
+  type PowerUpEdition,
   type PowerUpId,
+  type PowerUpInstance,
   type RoomSettings,
   type SanitizedGameState,
   type SanitizedPendingChoice,
 } from '@bomb/shared';
+
+export function makePowerUp(
+  id: PowerUpId,
+  edition: PowerUpEdition = 'BASE'
+): PowerUpInstance {
+  return { id, edition };
+}
 
 export interface ServerPlayer {
   id: string;
@@ -40,7 +51,7 @@ export interface ServerPlayer {
   minimalistShield: boolean;
   fortifyCharges: number;
   attachedTimeBomb: AttachedTimeBomb | null;
-  powerUps: PowerUpId[];
+  powerUps: PowerUpInstance[];
   quickDrawUsedThisTurn: boolean;
   proactivePlaysThisTurn: number;
   cardsPlayedThisTurn: number;
@@ -117,22 +128,26 @@ export type InternalPendingChoice =
       type: 'POWER_UP_PICK';
       actorId: string;
       packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE';
-      options: PowerUpId[];
+      options: PowerUpInstance[];
       sourceCard?: CardInstance;
     }
   | {
       type: 'POWER_SIPHON_PICK';
       actorId: string;
-      targets: Array<{ playerId: string; powerUps: PowerUpId[] }>;
+      targets: Array<{ playerId: string; powerUps: PowerUpInstance[] }>;
       sourceCard: CardInstance;
       isMirroredResolution?: boolean;
     }
   | {
       type: 'POWER_SIPHON_REPLACE';
       actorId: string;
-      stolenPowerUpId: PowerUpId;
+      stolenPowerUp: PowerUpInstance;
       fromPlayerId: string;
       sourceCard?: CardInstance;
+    }
+  | {
+      type: 'EXILE_EXCESS_POWERUP';
+      actorId: string;
     }
   | {
       type: 'TIME_THIEF_PICK';
@@ -157,7 +172,8 @@ export interface EngineCallbacks {
     playerId: string,
     powerUpId: PowerUpId,
     label: string,
-    exiled?: boolean
+    exiled?: boolean,
+    edition?: PowerUpEdition
   ) => void;
   onBanner?: (
     message: string,
@@ -176,8 +192,10 @@ export interface ServerGameState {
   deckConfig: DeckConfig;
   drawPile: CardInstance[];
   discardPile: CardInstance[];
-  powerUpPile: PowerUpId[];
-  exiledPowerUps: PowerUpId[];
+  powerUpPile: PowerUpInstance[];
+  exiledPowerUps: PowerUpInstance[];
+  monochromeActive: boolean;
+  excessExileQueue: string[];
   actionStack: ActionStackEntry[];
   reactionDeadline: number | null;
   reactionDurationMs: number;
@@ -229,6 +247,8 @@ export function createRoomState(
     discardPile: [],
     powerUpPile: [],
     exiledPowerUps: [],
+    monochromeActive: false,
+    excessExileQueue: [],
     actionStack: [],
     reactionDeadline: null,
     reactionDurationMs: settings.reactionTimerSec * 1000,
@@ -291,10 +311,11 @@ export function isChaosMode(state: ServerGameState): boolean {
 }
 
 export function getMaxPowerUpSlots(
-  _state: ServerGameState,
-  _player: ServerPlayer | undefined
+  state: ServerGameState,
+  player: ServerPlayer | undefined
 ): number {
-  return 3;
+  if (!player || !isChaosMode(state)) return 3;
+  return 3 + player.powerUps.filter((p) => p.edition === 'NEGATIVE').length;
 }
 
 export function getEffectivePowerUpCount(
@@ -305,13 +326,13 @@ export function getEffectivePowerUpCount(
   if (!player || !isChaosMode(state)) return 0;
   let count = 0;
   for (let i = 0; i < player.powerUps.length; i++) {
-    const pid = player.powerUps[i];
-    if (pid === targetId) {
+    const inst = player.powerUps[i];
+    if (inst.id === targetId) {
       count += 1;
     } else if (
-      pid === 'MIMIC' &&
+      inst.id === 'MIMIC' &&
       i > 0 &&
-      player.powerUps[i - 1] === targetId
+      player.powerUps[i - 1].id === targetId
     ) {
       count += 1;
     }
@@ -327,15 +348,85 @@ export function hasPowerUp(
   return getEffectivePowerUpCount(state, player, targetId) > 0;
 }
 
+function queueExcessCheckIfNeeded(
+  state: ServerGameState,
+  player: ServerPlayer | undefined
+): void {
+  if (!player || !player.alive || !isChaosMode(state)) return;
+  if (
+    player.powerUps.length > getMaxPowerUpSlots(state, player) &&
+    !state.excessExileQueue.includes(player.id)
+  ) {
+    state.excessExileQueue.push(player.id);
+  }
+}
+
 function emitPowerUpTrigger(
   state: ServerGameState,
   player: ServerPlayer,
   powerUpId: PowerUpId,
   customLabel?: string,
-  exiled = false
+  exiled = false,
+  explicitInstance?: PowerUpInstance
 ): void {
+  const inst =
+    explicitInstance ?? player.powerUps.find((p) => p.id === powerUpId);
   const label = customLabel ?? POWER_UP_METADATA[powerUpId].callout;
-  state.callbacks.onPowerUpTriggered?.(player.id, powerUpId, label, exiled);
+  state.callbacks.onPowerUpTriggered?.(
+    player.id,
+    powerUpId,
+    label,
+    exiled,
+    inst?.edition
+  );
+
+  // MONOCHROME Edition: whenever a MONOCHROME Power-Up triggers its own ability, immediately draw +2 cards!
+  // Re-entrancy guard prevents infinite loops.
+  if (
+    !state.monochromeActive &&
+    isChaosMode(state) &&
+    player.alive &&
+    customLabel !== 'EXILED!'
+  ) {
+    const firingMono: PowerUpInstance[] = [];
+    if (inst && inst.edition === 'MONOCHROME') {
+      firingMono.push(inst);
+    }
+    // If MIMIC itself is MONOCHROME and copied this ability, it also triggers +2!
+    if (!explicitInstance && powerUpId !== 'MIMIC') {
+      const mimicInst = player.powerUps.find(
+        (p, idx) =>
+          p.id === 'MIMIC' &&
+          p.edition === 'MONOCHROME' &&
+          idx > 0 &&
+          player.powerUps[idx - 1].id === powerUpId
+      );
+      if (mimicInst) firingMono.push(mimicInst);
+    }
+    if (firingMono.length > 0) {
+      state.monochromeActive = true;
+      try {
+        for (const mInst of firingMono) {
+          drawTopCard(state, player);
+          drawTopCard(state, player);
+          state.callbacks.onPowerUpTriggered?.(
+            player.id,
+            mInst.id,
+            'MONOCHROME +2',
+            false,
+            'MONOCHROME'
+          );
+          addLog(
+            state,
+            `MONOCHROME ${POWER_UP_METADATA[mInst.id].name} DREW +2 CARDS FOR ${player.name}!`,
+            'booster'
+          );
+        }
+      } finally {
+        state.monochromeActive = false;
+      }
+    }
+  }
 }
 
 export function consumeOneUsePowerUp(
@@ -345,31 +436,35 @@ export function consumeOneUsePowerUp(
 ): PowerUpId | null {
   if (!player || !isChaosMode(state)) return null;
   const mimicIdx = player.powerUps.findIndex(
-    (pid, idx) =>
-      pid === 'MIMIC' && idx > 0 && player.powerUps[idx - 1] === targetId
+    (inst, idx) =>
+      inst.id === 'MIMIC' &&
+      idx > 0 &&
+      player.powerUps[idx - 1].id === targetId
   );
   if (mimicIdx !== -1) {
-    player.powerUps.splice(mimicIdx, 1);
-    state.exiledPowerUps.push('MIMIC');
-    emitPowerUpTrigger(state, player, 'MIMIC', 'COPIED!', true);
+    const [removed] = player.powerUps.splice(mimicIdx, 1);
+    state.exiledPowerUps.push(removed);
+    emitPowerUpTrigger(state, player, 'MIMIC', 'COPIED!', true, removed);
     addLog(
       state,
       `${player.name}'S MIMIC COPIED ${POWER_UP_METADATA[targetId].name} AND WAS EXILED!`,
       'booster'
     );
+    queueExcessCheckIfNeeded(state, player);
     return 'MIMIC';
   }
 
-  const idx = player.powerUps.indexOf(targetId);
+  const idx = player.powerUps.findIndex((inst) => inst.id === targetId);
   if (idx !== -1) {
-    player.powerUps.splice(idx, 1);
-    state.exiledPowerUps.push(targetId);
-    emitPowerUpTrigger(state, player, targetId, undefined, true);
+    const [removed] = player.powerUps.splice(idx, 1);
+    state.exiledPowerUps.push(removed);
+    emitPowerUpTrigger(state, player, targetId, undefined, true, removed);
     addLog(
       state,
       `${player.name}'S ${POWER_UP_METADATA[targetId].name} TRIGGERED AND WAS EXILED!`,
       'booster'
     );
+    queueExcessCheckIfNeeded(state, player);
     return targetId;
   }
   return null;
@@ -519,6 +614,14 @@ export function updateRoomSettings(
     next.turnTimerSec = tt;
   }
 
+  if (patch.editionRate !== undefined) {
+    const validRates: EditionRate[] = ['OFF', 'STANDARD', 'HIGH', 'ALL'];
+    if (!validRates.includes(patch.editionRate)) {
+      return { ok: false, error: 'INVALID EDITION RATE' };
+    }
+    next.editionRate = patch.editionRate;
+  }
+
   const modeChanged = next.gameMode !== state.settings.gameMode;
   state.settings = next;
   state.reactionDurationMs = next.reactionTimerSec * 1000;
@@ -651,9 +754,14 @@ export function startGame(state: ServerGameState): EngineActionResult {
   state.discardPile = [];
   state.powerUpPile =
     state.settings.gameMode === 'CHAOS'
-      ? shuffleArray([...ALL_POWER_UP_IDS], state.rng)
+      ? shuffleArray(
+          ALL_POWER_UP_IDS.map((id) => makePowerUp(id, 'BASE')),
+          state.rng
+        )
       : [];
   state.exiledPowerUps = [];
+  state.excessExileQueue = [];
+  state.monochromeActive = false;
   state.actionStack = [];
   state.reactionDeadline = null;
   state.reactionDurationMs = state.settings.reactionTimerSec * 1000;
@@ -798,7 +906,7 @@ function getDonationValidTargets(
 function getPowerSiphonTargets(
   state: ServerGameState,
   actorId: string
-): Array<{ playerId: string; powerUps: PowerUpId[] }> {
+): Array<{ playerId: string; powerUps: PowerUpInstance[] }> {
   return getAlivePlayers(state)
     .filter(
       (p) =>
@@ -806,7 +914,74 @@ function getPowerSiphonTargets(
         p.powerUps.length > 0 &&
         !hasPowerUp(state, p, 'FORTIFY')
     )
-    .map((p) => ({ playerId: p.id, powerUps: [...p.powerUps] }));
+    .map((p) => ({
+      playerId: p.id,
+      powerUps: p.powerUps.map((u) => ({ ...u })),
+    }));
+}
+
+const AGGRESSIVE_POLYCHROME_CARDS = new Set<CardType>([
+  'BOMB',
+  'TIME_BOMB',
+  'SKIP',
+  'BLOCK',
+  'GRAB',
+  'DONATION',
+  'REVEAL',
+  'BURN',
+  'POWER_SIPHON',
+]);
+
+function triggerPolychromeOnAggression(
+  state: ServerGameState,
+  attackerId: string | null | undefined,
+  targetId: string | null | undefined,
+  threatCardType: CardType
+): void {
+  if (!isChaosMode(state) || !attackerId || !targetId || attackerId === targetId) {
+    return;
+  }
+  if (!AGGRESSIVE_POLYCHROME_CARDS.has(threatCardType)) return;
+  const attacker = getPlayer(state, attackerId);
+  const target = getPlayer(state, targetId);
+  if (!attacker || !attacker.alive || !target || !target.alive) return;
+
+  const polyInstances = target.powerUps.filter((p) => p.edition === 'POLYCHROME');
+  if (polyInstances.length === 0) return;
+
+  for (const poly of polyInstances) {
+    state.callbacks.onPowerUpTriggered?.(
+      target.id,
+      poly.id,
+      'POLYCHROME!',
+      false,
+      'POLYCHROME'
+    );
+    if (attacker.hand.length === 0) continue;
+    let candidates = attacker.hand.map((c, idx) => ({ c, idx }));
+    if (hasPowerUp(state, attacker, 'KEVLAR_POCKET')) {
+      const nonProtected = candidates.filter(
+        (x) =>
+          x.c.type !== 'DEFUSE' &&
+          x.c.type !== 'BOMB' &&
+          x.c.type !== 'TIME_BOMB'
+      );
+      if (nonProtected.length > 0) {
+        candidates = nonProtected;
+      } else {
+        emitPowerUpTrigger(state, attacker, 'KEVLAR_POCKET');
+        continue;
+      }
+    }
+    const pick = candidates[Math.floor(state.rng() * candidates.length)];
+    const [discarded] = attacker.hand.splice(pick.idx, 1);
+    state.discardPile.push(discarded);
+    addLog(
+      state,
+      `POLYCHROME ${POWER_UP_METADATA[poly.id].name} FORCED ${attacker.name} TO DISCARD 1 RANDOM CARD!`,
+      'booster'
+    );
+  }
 }
 
 function triggerVolatileCoreForAll(state: ServerGameState): void {
@@ -850,6 +1025,14 @@ function pushToStackAndOpenReaction(
   customDurationMs?: number
 ): void {
   state.actionStack.push(entry);
+  if (entry.targetId && !entry.isGlobal) {
+    triggerPolychromeOnAggression(
+      state,
+      entry.actorId,
+      entry.targetId,
+      entry.card.type
+    );
+  }
   if (entry.card.type === 'BOMB' || entry.card.type === 'TIME_BOMB') {
     openReactionWindow(
       state,
@@ -1357,7 +1540,7 @@ export function playCard(
     const siphonTargets = getPowerSiphonTargets(state, playerId);
     if (targetId && siphonPowerUpId) {
       const tEntry = siphonTargets.find((t) => t.playerId === targetId);
-      if (!tEntry || !tEntry.powerUps.includes(siphonPowerUpId)) {
+      if (!tEntry || !tEntry.powerUps.some((u) => u.id === siphonPowerUpId)) {
         player.hand.push(card);
         return { ok: false, error: 'INVALID POWER SIPHON TARGET OR POWER-UP' };
       }
@@ -1669,6 +1852,14 @@ export function reactCard(
         source: 'PLAY',
         isGlobal: false,
       });
+      if (card.type === 'MIRROR') {
+        triggerPolychromeOnAggression(
+          state,
+          playerId,
+          top.actorId,
+          root?.card.type ?? top.card.type
+        );
+      }
       openReactionWindow(state, [top.actorId]);
       return { ok: true };
     }
@@ -1792,6 +1983,14 @@ export function reactCard(
         source: 'PLAY',
         isGlobal: false,
       });
+      if (card.type === 'MIRROR') {
+        triggerPolychromeOnAggression(
+          state,
+          playerId,
+          top.actorId,
+          root?.card.type ?? top.card.type
+        );
+      }
       openReactionWindow(state, [top.actorId]);
       return { ok: true };
     }
@@ -1981,6 +2180,14 @@ export function reactCard(
         source: 'PLAY',
         isGlobal: false,
       });
+      if (card.type === 'MIRROR') {
+        triggerPolychromeOnAggression(
+          state,
+          playerId,
+          top.actorId,
+          root?.card.type ?? top.card.type
+        );
+      }
       openReactionWindow(state, [top.actorId]);
       return { ok: true };
     }
@@ -2100,6 +2307,14 @@ export function reactCard(
         source: 'PLAY',
         isGlobal: false,
       });
+      if (card.type === 'MIRROR') {
+        triggerPolychromeOnAggression(
+          state,
+          playerId,
+          top.actorId,
+          root?.card.type ?? top.card.type
+        );
+      }
       openReactionWindow(state, [top.actorId]);
       return { ok: true };
     }
@@ -2525,17 +2740,66 @@ function eliminatePlayer(
   state.callbacks.onBanner?.(`${victim.name} ELIMINATED!`, 'danger');
 }
 
+export function rollEditionForPowerUp(
+  state: ServerGameState,
+  powerUpId: PowerUpId,
+  forceSpecial = false
+): PowerUpEdition {
+  const rate = state.settings.editionRate ?? 'STANDARD';
+  if (!forceSpecial && rate === 'OFF') return 'BASE';
+
+  let weights: Array<[PowerUpEdition, number]>;
+  if (forceSpecial || rate === 'ALL') {
+    weights = [
+      ['HOLOFOIL', 28],
+      ['MONOCHROME', 25],
+      ['POLYCHROME', 24],
+      ['NEGATIVE', 23],
+    ];
+  } else if (rate === 'HIGH') {
+    weights = [
+      ['BASE', 45],
+      ['HOLOFOIL', 16],
+      ['MONOCHROME', 14],
+      ['POLYCHROME', 13],
+      ['NEGATIVE', 12],
+    ];
+  } else {
+    // STANDARD
+    weights = [
+      ['BASE', 72],
+      ['HOLOFOIL', 9],
+      ['MONOCHROME', 7],
+      ['POLYCHROME', 6],
+      ['NEGATIVE', 6],
+    ];
+  }
+
+  // No dead MONOCHROME rolls on CARD_COUNTER (static HUD readout with no activation trigger)
+  if (powerUpId === 'CARD_COUNTER') {
+    weights = weights.filter(([ed]) => ed !== 'MONOCHROME');
+  }
+
+  const total = weights.reduce((acc, [, w]) => acc + w, 0);
+  let r = state.rng() * total;
+  for (const [ed, w] of weights) {
+    r -= w;
+    if (r <= 0) return ed;
+  }
+  return weights[weights.length - 1][0];
+}
+
 function drawBoosterOptions(
   state: ServerGameState,
   packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE'
-): PowerUpId[] {
+): PowerUpInstance[] {
   if (state.powerUpPile.length === 0) return [];
+  let chosen: PowerUpInstance[] = [];
   if (packType === 'MEGA_PACK') {
     const desired = Math.min(5, state.powerUpPile.length);
-    const chosen: PowerUpId[] = [];
     const rareIndices: number[] = [];
     for (let i = 0; i < state.powerUpPile.length; i++) {
-      if (POWER_UP_METADATA[state.powerUpPile[i]].rarity === 'RARE') {
+      if (POWER_UP_METADATA[state.powerUpPile[i].id].rarity === 'RARE') {
         rareIndices.push(i);
       }
     }
@@ -2543,19 +2807,42 @@ function drawBoosterOptions(
     const pickedRares = rareIndices.slice(0, Math.min(2, rareIndices.length));
     pickedRares.sort((a, b) => b - a);
     for (const rIdx of pickedRares) {
-      const [id] = state.powerUpPile.splice(rIdx, 1);
-      chosen.push(id);
+      const [inst] = state.powerUpPile.splice(rIdx, 1);
+      chosen.push(inst);
     }
     while (chosen.length < desired && state.powerUpPile.length > 0) {
       chosen.push(state.powerUpPile.shift()!);
     }
-    return shuffleArray(chosen, state.rng);
+    chosen = shuffleArray(chosen, state.rng);
+  } else {
+    const desired = Math.min(3, state.powerUpPile.length);
+    for (let i = 0; i < desired; i++) {
+      chosen.push(state.powerUpPile.shift()!);
+    }
   }
-  const desired = Math.min(3, state.powerUpPile.length);
-  const chosen: PowerUpId[] = [];
-  for (let i = 0; i < desired; i++) {
-    chosen.push(state.powerUpPile.shift()!);
+
+  // Roll editions for any BASE cards (cards that previously rolled a special edition keep it!)
+  for (const inst of chosen) {
+    if (inst.edition === 'BASE') {
+      inst.edition = rollEditionForPowerUp(state, inst.id, false);
+    }
   }
+
+  // MEGA_PACK Guarantee: unless editionRate === 'OFF', guarantee at least 1 special edition!
+  if (
+    packType === 'MEGA_PACK' &&
+    state.settings.editionRate !== 'OFF' &&
+    chosen.length > 0 &&
+    chosen.every((c) => c.edition === 'BASE')
+  ) {
+    const upgradeIdx = Math.floor(state.rng() * chosen.length);
+    chosen[upgradeIdx].edition = rollEditionForPowerUp(
+      state,
+      chosen[upgradeIdx].id,
+      true
+    );
+  }
+
   return chosen;
 }
 
@@ -3146,12 +3433,21 @@ function executeCardEffect(
         afterStackResolved(state);
         return;
       }
-      if (wasMirrored || !siphonPowerUpId || !target.powerUps.includes(siphonPowerUpId)) {
+      if (
+        wasMirrored ||
+        !siphonPowerUpId ||
+        !target.powerUps.some((u) => u.id === siphonPowerUpId)
+      ) {
         state.phase = 'PENDING_CHOICE';
         state.pendingChoice = {
           type: 'POWER_SIPHON_PICK',
           actorId: actor.id,
-          targets: [{ playerId: target.id, powerUps: [...target.powerUps] }],
+          targets: [
+            {
+              playerId: target.id,
+              powerUps: target.powerUps.map((u) => ({ ...u })),
+            },
+          ],
           sourceCard: card,
           isMirroredResolution: true,
         };
@@ -3177,20 +3473,21 @@ function completePowerSiphonSteal(
   powerUpId: PowerUpId,
   sourceCard?: CardInstance
 ): void {
-  const idx = victim.powerUps.indexOf(powerUpId);
+  const idx = victim.powerUps.findIndex((u) => u.id === powerUpId);
   if (idx === -1) {
     if (sourceCard) state.discardPile.push(sourceCard);
     afterStackResolved(state);
     return;
   }
 
+  const stolenInst = victim.powerUps[idx];
   const maxSlots = getMaxPowerUpSlots(state, stealer);
-  if (stealer.powerUps.length >= maxSlots) {
+  if (stealer.powerUps.length >= maxSlots && stolenInst.edition !== 'NEGATIVE') {
     state.phase = 'PENDING_CHOICE';
     state.pendingChoice = {
       type: 'POWER_SIPHON_REPLACE',
       actorId: stealer.id,
-      stolenPowerUpId: powerUpId,
+      stolenPowerUp: { ...stolenInst },
       fromPlayerId: victim.id,
       sourceCard,
     };
@@ -3198,14 +3495,18 @@ function completePowerSiphonSteal(
     return;
   }
 
-  victim.powerUps.splice(idx, 1);
-  stealer.powerUps.push(powerUpId);
-  if (powerUpId === 'FORTIFY' || powerUpId === 'MIMIC') {
+  const [removed] = victim.powerUps.splice(idx, 1);
+  stealer.powerUps.push(removed);
+  if (removed.id === 'FORTIFY' || removed.id === 'MIMIC') {
     stealer.fortifyCharges = Math.max(
       stealer.fortifyCharges,
       getEffectivePowerUpCount(state, stealer, 'FORTIFY')
     );
   }
+  if (!hasPowerUp(state, victim, 'FORTIFY')) {
+    victim.fortifyCharges = 0;
+  }
+  queueExcessCheckIfNeeded(state, victim);
   if (sourceCard) state.discardPile.push(sourceCard);
   addLog(
     state,
@@ -3259,7 +3560,7 @@ export function submitChoice(
       const tid = payload.targetId;
       const pid = payload.powerUpId;
       const tEntry = choice.targets.find((t) => t.playerId === tid);
-      if (!tid || !pid || !tEntry || !tEntry.powerUps.includes(pid)) {
+      if (!tid || !pid || !tEntry || !tEntry.powerUps.some((u) => u.id === pid)) {
         return { ok: false, error: 'INVALID POWER SIPHON SELECTION' };
       }
       const actor = getPlayer(state, choice.actorId);
@@ -3297,23 +3598,32 @@ export function submitChoice(
         afterStackResolved(state);
         return { ok: true };
       }
-      if (!replaceId || !stealer.powerUps.includes(replaceId)) {
+      const repIdx = replaceId
+        ? stealer.powerUps.findIndex((u) => u.id === replaceId)
+        : -1;
+      if (!replaceId || repIdx === -1) {
         return {
           ok: false,
           error: 'SELECT AN EXISTING POWER-UP TO PERMANENTLY DISCARD',
         };
       }
-      const repIdx = stealer.powerUps.indexOf(replaceId);
-      const vicIdx = victim.powerUps.indexOf(choice.stolenPowerUpId);
+      const vicIdx = victim.powerUps.findIndex(
+        (u) => u.id === choice.stolenPowerUp.id
+      );
       if (vicIdx !== -1) {
-        victim.powerUps.splice(vicIdx, 1);
-        stealer.powerUps.splice(repIdx, 1, choice.stolenPowerUpId);
-        state.exiledPowerUps.push(replaceId);
-        emitPowerUpTrigger(state, stealer, replaceId, 'EXILED!', true);
+        const [stolen] = victim.powerUps.splice(vicIdx, 1);
+        const [exiled] = stealer.powerUps.splice(repIdx, 1, stolen);
+        state.exiledPowerUps.push(exiled);
+        emitPowerUpTrigger(state, stealer, exiled.id, 'EXILED!', true, exiled);
+        queueExcessCheckIfNeeded(state, victim);
+        queueExcessCheckIfNeeded(state, stealer);
       }
       if (choice.sourceCard) state.discardPile.push(choice.sourceCard);
       state.pendingChoice = null;
-      if (choice.stolenPowerUpId === 'FORTIFY' || choice.stolenPowerUpId === 'MIMIC') {
+      if (
+        choice.stolenPowerUp.id === 'FORTIFY' ||
+        choice.stolenPowerUp.id === 'MIMIC'
+      ) {
         stealer.fortifyCharges = Math.max(
           stealer.fortifyCharges,
           getEffectivePowerUpCount(state, stealer, 'FORTIFY')
@@ -3322,6 +3632,36 @@ export function submitChoice(
       if (!hasPowerUp(state, stealer, 'FORTIFY')) {
         stealer.fortifyCharges = 0;
       }
+      afterStackResolved(state);
+      return { ok: true };
+    }
+
+    case 'EXILE_EXCESS_POWERUP': {
+      const actor = getPlayer(state, choice.actorId);
+      const replaceId = payload.replacePowerUpId ?? payload.powerUpId;
+      const idx =
+        actor && replaceId
+          ? actor.powerUps.findIndex((u) => u.id === replaceId)
+          : -1;
+      if (!actor || !replaceId || idx === -1) {
+        return { ok: false, error: 'SELECT AN EXCESS POWER-UP TO EXILE' };
+      }
+      const [exiled] = actor.powerUps.splice(idx, 1);
+      state.exiledPowerUps.push(exiled);
+      emitPowerUpTrigger(state, actor, exiled.id, 'EXILED!', true, exiled);
+      addLog(
+        state,
+        `${actor.name} EXILED EXCESS ${POWER_UP_METADATA[exiled.id].name} AFTER LOSING A NEGATIVE SLOT.`,
+        'danger'
+      );
+      if (!hasPowerUp(state, actor, 'FORTIFY')) {
+        actor.fortifyCharges = 0;
+      }
+      if (actor.powerUps.length > getMaxPowerUpSlots(state, actor)) {
+        resetTurnDeadline(state);
+        return { ok: true };
+      }
+      state.pendingChoice = null;
       afterStackResolved(state);
       return { ok: true };
     }
@@ -3347,29 +3687,45 @@ export function submitChoice(
       }
 
       const chosenId = payload.powerUpId;
-      if (!chosenId || !choice.options.includes(chosenId)) {
+      const chosenInst = chosenId
+        ? choice.options.find((u) => u.id === chosenId)
+        : undefined;
+      if (!chosenId || !chosenInst) {
         return { ok: false, error: 'SELECT A POWER-UP FROM THE PACK OR SKIP' };
       }
 
       const maxSlots = getMaxPowerUpSlots(state, actor);
-      if (actor.powerUps.length >= maxSlots) {
+      // NEGATIVE Power-Ups expand tray by +1 slot and equip directly even when full!
+      if (
+        actor.powerUps.length >= maxSlots &&
+        chosenInst.edition !== 'NEGATIVE'
+      ) {
         const replaceId = payload.replacePowerUpId;
-        if (!replaceId || !actor.powerUps.includes(replaceId)) {
+        const repIdx = replaceId
+          ? actor.powerUps.findIndex((u) => u.id === replaceId)
+          : -1;
+        if (!replaceId || repIdx === -1) {
           return {
             ok: false,
             error: `TRAY FULL (${maxSlots}/${maxSlots}): SELECT AN EXISTING POWER-UP TO PERMANENTLY EXILE`,
           };
         }
-        const repIdx = actor.powerUps.indexOf(replaceId);
-        actor.powerUps.splice(repIdx, 1, chosenId);
-        state.exiledPowerUps.push(replaceId);
-        emitPowerUpTrigger(state, actor, replaceId, 'EXILED!', true);
+        const [exiled] = actor.powerUps.splice(repIdx, 1, chosenInst);
+        state.exiledPowerUps.push(exiled);
+        emitPowerUpTrigger(state, actor, exiled.id, 'EXILED!', true, exiled);
+        queueExcessCheckIfNeeded(state, actor);
       } else {
-        actor.powerUps.push(chosenId);
-        addLog(state, `${actor.name} EQUIPPED ${POWER_UP_METADATA[chosenId].name}!`, 'booster');
+        actor.powerUps.push(chosenInst);
+        const edTag =
+          chosenInst.edition !== 'BASE' ? `[${chosenInst.edition}] ` : '';
+        addLog(
+          state,
+          `${actor.name} EQUIPPED ${edTag}${POWER_UP_METADATA[chosenInst.id].name}!`,
+          'booster'
+        );
       }
 
-      const unchosen = choice.options.filter((id) => id !== chosenId);
+      const unchosen = choice.options.filter((u) => u.id !== chosenId);
       state.powerUpPile.push(...unchosen);
       shuffleArray(state.powerUpPile, state.rng);
 
@@ -3800,13 +4156,23 @@ export function handleTurnTimeout(state: ServerGameState): boolean {
         const t = c.targets[0];
         submitChoice(state, c.actorId, {
           targetId: t?.playerId,
-          powerUpId: t?.powerUps[0],
+          powerUpId: t?.powerUps[0]?.id,
         });
         return true;
       }
       case 'POWER_SIPHON_REPLACE': {
         const p = getPlayer(state, c.actorId);
-        submitChoice(state, c.actorId, { replacePowerUpId: p?.powerUps[0] });
+        submitChoice(state, c.actorId, { replacePowerUpId: p?.powerUps[0]?.id });
+        return true;
+      }
+      case 'EXILE_EXCESS_POWERUP': {
+        const p = getPlayer(state, c.actorId);
+        // Auto-exile rightmost non-Negative slot (fallback to rightmost slot)
+        const nonNeg = p
+          ? [...p.powerUps].reverse().find((u) => u.edition !== 'NEGATIVE')
+          : undefined;
+        const pick = nonNeg ?? (p ? p.powerUps[p.powerUps.length - 1] : undefined);
+        submitChoice(state, c.actorId, { replacePowerUpId: pick?.id });
         return true;
       }
       case 'TIME_THIEF_PICK': {
@@ -3903,6 +4269,21 @@ export function processDrawQueue(state: ServerGameState): void {
 function afterStackResolved(state: ServerGameState): void {
   if (state.phase === 'GAME_OVER') return;
 
+  // Check if any player lost a NEGATIVE Power-Up and exceeds their dynamic tray cap!
+  while (state.excessExileQueue.length > 0) {
+    const pid = state.excessExileQueue.shift()!;
+    const p = getPlayer(state, pid);
+    if (p && p.alive && p.powerUps.length > getMaxPowerUpSlots(state, p)) {
+      state.phase = 'PENDING_CHOICE';
+      state.pendingChoice = {
+        type: 'EXILE_EXCESS_POWERUP',
+        actorId: p.id,
+      };
+      resetTurnDeadline(state);
+      return;
+    }
+  }
+
   // DOUBLE_BARREL queued follow-up BOMB attack!
   while (state.bombQueue.length > 0) {
     const nextBomb = state.bombQueue.shift()!;
@@ -3956,6 +4337,33 @@ function onTurnStart(state: ServerGameState, player: ServerPlayer): void {
     state.phase = 'ACTION_PHASE';
     resetTurnDeadline(state);
     return;
+  }
+
+  // HOLOFOIL Edition: draw +1 card per equipped HOLOFOIL Power-Up before ACTION_PHASE!
+  const holoInstances = player.powerUps.filter((u) => u.edition === 'HOLOFOIL');
+  for (const hInst of holoInstances) {
+    drawTopCard(state, player);
+    state.callbacks.onPowerUpTriggered?.(
+      player.id,
+      hInst.id,
+      'HOLOFOIL +1',
+      false,
+      'HOLOFOIL'
+    );
+    addLog(
+      state,
+      `HOLOFOIL ${POWER_UP_METADATA[hInst.id].name} DREW +1 CARD FOR ${player.name}!`,
+      'booster'
+    );
+  }
+
+  // BOMB_RADAR pulse at turn start (enables MONOCHROME BOMB_RADAR +2 draw!)
+  if (
+    hasPowerUp(state, player, 'BOMB_RADAR') &&
+    (state.drawPile[0]?.type === 'BOMB' ||
+      state.drawPile[0]?.type === 'TIME_BOMB')
+  ) {
+    emitPowerUpTrigger(state, player, 'BOMB_RADAR');
   }
 
   // LUCKY_SEVEN: if starting turn with >= 7 cards, draw 1 extra (2 with MIMIC)!
@@ -4051,7 +4459,9 @@ export function serializeForPlayer(
             sourcePlayerId: p.attachedTimeBomb.sourcePlayerId,
           }
         : null,
-      powerUps: isChaosMode(state) ? [...p.powerUps] : [],
+      powerUps: isChaosMode(state)
+        ? p.powerUps.map((u) => ({ ...u }))
+        : [],
       maxPowerUpSlots: getMaxPowerUpSlots(state, p),
       bypassRemaining:
         p.id === playerId && p.blocked
@@ -4166,7 +4576,10 @@ export function serializeForPlayer(
           actorId: c.actorId,
           packType: c.packType,
           optionCount: c.options.length,
-          options: c.actorId === playerId ? [...c.options] : undefined,
+          options:
+            c.actorId === playerId
+              ? c.options.map((u) => ({ ...u }))
+              : undefined,
           needsReplace: (actor?.powerUps.length ?? 0) >= maxSlots,
           maxSlots,
         };
@@ -4178,7 +4591,7 @@ export function serializeForPlayer(
           actorId: c.actorId,
           targets: c.targets.map((t) => ({
             playerId: t.playerId,
-            powerUps: [...t.powerUps],
+            powerUps: t.powerUps.map((u) => ({ ...u })),
           })),
           isMirroredResolution: c.isMirroredResolution,
         };
@@ -4188,8 +4601,19 @@ export function serializeForPlayer(
         sanitizedChoice = {
           type: 'POWER_SIPHON_REPLACE',
           actorId: c.actorId,
-          stolenPowerUpId: c.stolenPowerUpId,
+          stolenPowerUp: { ...c.stolenPowerUp },
           fromPlayerId: c.fromPlayerId,
+        };
+        break;
+      }
+      case 'EXILE_EXCESS_POWERUP': {
+        const actor = getPlayer(state, c.actorId);
+        const maxSlots = getMaxPowerUpSlots(state, actor);
+        sanitizedChoice = {
+          type: 'EXILE_EXCESS_POWERUP',
+          actorId: c.actorId,
+          maxSlots,
+          excessCount: Math.max(1, (actor?.powerUps.length ?? 0) - maxSlots),
         };
         break;
       }
@@ -4242,7 +4666,7 @@ export function serializeForPlayer(
         : null,
     discardHistory: state.discardPile.slice(-6).map((c) => ({ ...c })),
     powerUpPileCount: state.powerUpPile.length,
-    exiledPowerUps: [...state.exiledPowerUps],
+    exiledPowerUps: state.exiledPowerUps.map((u) => ({ ...u })),
     bombRadarAlert,
     cardCounterInfo,
     myHand: me ? me.hand.map((c) => ({ ...c })) : [],

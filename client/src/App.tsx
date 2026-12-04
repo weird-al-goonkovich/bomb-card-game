@@ -154,18 +154,22 @@ export default function App() {
       setBanner({ message, tone: 'system' });
     });
 
-    sock.on('powerup:triggered', ({ playerId, powerUpId, label, exiled }) => {
-      if (exiled) audioEngine.exileShatter();
-      else audioEngine.powerUpPop();
-      const uid = calloutUidRef.current++;
-      setCallouts((prev) => [
-        ...prev,
-        { uid, playerId, powerUpId, label, exiled },
-      ]);
-      setTimeout(() => {
-        setCallouts((prev) => prev.filter((c) => c.uid !== uid));
-      }, 1700);
-    });
+    sock.on(
+      'powerup:triggered',
+      ({ playerId, powerUpId, label, exiled, edition }) => {
+        if (exiled) audioEngine.exileShatter();
+        else if (edition && edition !== 'BASE') audioEngine.playEditionSfx(edition);
+        else audioEngine.powerUpPop();
+        const uid = calloutUidRef.current++;
+        setCallouts((prev) => [
+          ...prev,
+          { uid, playerId, powerUpId, label, exiled },
+        ]);
+        setTimeout(() => {
+          setCallouts((prev) => prev.filter((c) => c.uid !== uid));
+        }, 1700);
+      }
+    );
 
     sock.on('banner:notify', ({ message, tone }) => {
       setBanner({ message, tone });
@@ -289,7 +293,7 @@ export default function App() {
 
         <div className="pixel-panel relative z-10 w-full max-w-lg p-6">
           <div className="pointer-events-none fixed bottom-2 right-3 z-20 font-pixel text-[10px] text-slate-500/75">
-            v4.0.2
+            v4.1
           </div>
           <div className="flex items-center justify-between border-b-2 border-[#2B2B3D] pb-4">
             <div className="flex items-center gap-3">
@@ -644,6 +648,38 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                {settings.gameMode === 'CHAOS' && (
+                  <div className="space-y-2 border-t-2 border-[#232333] pt-4">
+                    <div className="font-pixel text-[9px] text-[#D946EF]">
+                      POWER-UP EDITION RATE (HOLOFOIL / NEGATIVE / POLYCHROME / MONOCHROME)
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          ['OFF', 'OFF (0%)'],
+                          ['STANDARD', 'STANDARD (28%)'],
+                          ['HIGH', 'HIGH (55%)'],
+                          ['ALL', 'ALL EDITIONS (100%)'],
+                        ] as const
+                      ).map(([rate, label]) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          disabled={!isHost}
+                          onClick={() => handleUpdateSettings({ editionRate: rate })}
+                          className={`pixel-btn px-3 py-1.5 text-[9px] ${
+                            (settings.editionRate ?? 'STANDARD') === rate
+                              ? 'bg-[#240B2D] text-[#D946EF]'
+                              : 'bg-[#101016] text-slate-400'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t-2 border-[#232333] pt-4">
                   <div>

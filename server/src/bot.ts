@@ -208,8 +208,11 @@ export function runBotStep(state: ServerGameState): boolean {
       case 'POWER_UP_PICK': {
         const sorted = [...choice.options].sort((a, b) => {
           const rank = { RARE: 3, UNCOMMON: 2, COMMON: 1 };
+          const edBonus = (ed: string) => (ed === 'NEGATIVE' ? 4 : ed !== 'BASE' ? 2 : 0);
           return (
-            rank[POWER_UP_METADATA[b].rarity] - rank[POWER_UP_METADATA[a].rarity]
+            rank[POWER_UP_METADATA[b.id].rarity] +
+            edBonus(b.edition) -
+            (rank[POWER_UP_METADATA[a.id].rarity] + edBonus(a.edition))
           );
         });
         const best = sorted[0];
@@ -218,20 +221,20 @@ export function runBotStep(state: ServerGameState): boolean {
           return true;
         }
         const maxSlots = getMaxPowerUpSlots(state, bot);
-        if (bot.powerUps.length >= maxSlots) {
+        if (bot.powerUps.length >= maxSlots && best.edition !== 'NEGATIVE') {
           const commonSlot = bot.powerUps.find(
-            (id) => POWER_UP_METADATA[id].rarity === 'COMMON'
+            (u) => POWER_UP_METADATA[u.id].rarity === 'COMMON' && u.edition === 'BASE'
           );
-          if (POWER_UP_METADATA[best].rarity === 'RARE' && commonSlot) {
+          if (POWER_UP_METADATA[best.id].rarity === 'RARE' && commonSlot) {
             submitChoice(state, bot.id, {
-              powerUpId: best,
-              replacePowerUpId: commonSlot,
+              powerUpId: best.id,
+              replacePowerUpId: commonSlot.id,
             });
           } else {
             submitChoice(state, bot.id, { skipPack: true });
           }
         } else {
-          submitChoice(state, bot.id, { powerUpId: best });
+          submitChoice(state, bot.id, { powerUpId: best.id });
         }
         return true;
       }
@@ -240,14 +243,22 @@ export function runBotStep(state: ServerGameState): boolean {
         if (target && target.powerUps.length > 0) {
           submitChoice(state, bot.id, {
             targetId: target.playerId,
-            powerUpId: target.powerUps[0],
+            powerUpId: target.powerUps[0].id,
           });
           return true;
         }
         return false;
       }
       case 'POWER_SIPHON_REPLACE': {
-        submitChoice(state, bot.id, { replacePowerUpId: bot.powerUps[0] });
+        submitChoice(state, bot.id, { replacePowerUpId: bot.powerUps[0]?.id });
+        return true;
+      }
+      case 'EXILE_EXCESS_POWERUP': {
+        const nonNeg = [...bot.powerUps]
+          .reverse()
+          .find((u) => u.edition !== 'NEGATIVE');
+        const pick = nonNeg ?? bot.powerUps[bot.powerUps.length - 1];
+        submitChoice(state, bot.id, { replacePowerUpId: pick?.id });
         return true;
       }
     }

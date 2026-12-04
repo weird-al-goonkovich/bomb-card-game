@@ -419,6 +419,47 @@ class AdaptiveAudioEngine {
     });
   }
 
+  // v4.1 Signature Power-Up Edition SFX Stingers
+  public editionHolofoilSfx(): void {
+    // Crisp shimmering high-octave arpeggio chime
+    const notes = [1046.5, 1318.5, 1567.98, 2093.0];
+    notes.forEach((n, i) => {
+      this.sfxTone(n, 0.12, 'triangle', 0.09, i * 0.04, n * 1.06);
+    });
+  }
+
+  public editionNegativeSfx(): void {
+    // Balatro-inspired reversed/pitched-up eerie bass-to-sparkle warp sweep
+    this.sfxTone(110, 0.24, 'sawtooth', 0.12, 0, 520);
+    this.sfxTone(220, 0.22, 'triangle', 0.1, 0.08, 1320);
+    this.sfxTone(1760, 0.14, 'square', 0.06, 0.2, 2093);
+  }
+
+  public editionPolychromeSfx(): void {
+    // Bright rising harmonic chord shimmer
+    const chord = [587.33, 739.99, 880, 1174.66, 1479.98];
+    chord.forEach((n, i) => {
+      this.sfxTone(n, 0.22, 'square', 0.075, i * 0.035, n * 1.12);
+    });
+  }
+
+  public editionMonochromeSfx(): void {
+    // Punchy mechanical typewriter / noir synth double-chime
+    this.noiseBurst(0.035, 0.11, 0, undefined, 2200);
+    this.sfxTone(440, 0.09, 'square', 0.11, 0, 440);
+    this.noiseBurst(0.035, 0.11, 0.09, undefined, 2400);
+    this.sfxTone(659.25, 0.13, 'square', 0.12, 0.09, 880);
+  }
+
+  public playEditionSfx(
+    edition?: 'BASE' | 'HOLOFOIL' | 'NEGATIVE' | 'POLYCHROME' | 'MONOCHROME'
+  ): void {
+    if (edition === 'HOLOFOIL') this.editionHolofoilSfx();
+    else if (edition === 'NEGATIVE') this.editionNegativeSfx();
+    else if (edition === 'POLYCHROME') this.editionPolychromeSfx();
+    else if (edition === 'MONOCHROME') this.editionMonochromeSfx();
+  }
+
   public exileShatter(): void {
     this.noiseBurst(0.22, 0.16, 0, undefined, 2600);
     this.sfxTone(1200, 0.1, 'square', 0.1, 0, 320);

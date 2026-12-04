@@ -1,3 +1,76 @@
+export type PowerUpEdition =
+  | 'BASE'
+  | 'HOLOFOIL'
+  | 'NEGATIVE'
+  | 'POLYCHROME'
+  | 'MONOCHROME';
+
+export const ALL_POWER_UP_EDITIONS: readonly PowerUpEdition[] = [
+  'BASE',
+  'HOLOFOIL',
+  'NEGATIVE',
+  'POLYCHROME',
+  'MONOCHROME',
+] as const;
+
+export interface PowerUpEditionMetadata {
+  edition: PowerUpEdition;
+  name: string;
+  badge: string;
+  color: string;
+  description: string;
+}
+
+export const POWER_UP_EDITION_METADATA: Record<
+  PowerUpEdition,
+  PowerUpEditionMetadata
+> = {
+  BASE: {
+    edition: 'BASE',
+    name: 'BASE EDITION',
+    badge: 'BASE',
+    color: '#94A3B8',
+    description: 'Standard Power-Up edition with no extra modifier.',
+  },
+  HOLOFOIL: {
+    edition: 'HOLOFOIL',
+    name: 'HOLOFOIL',
+    badge: 'HOLOFOIL',
+    color: '#00F0FF',
+    description:
+      'At the start of your turn (before ACTION PHASE), draw +1 extra card from the draw pile.',
+  },
+  NEGATIVE: {
+    edition: 'NEGATIVE',
+    name: 'NEGATIVE',
+    badge: 'NEGATIVE +1 SLOT',
+    color: '#A855F7',
+    description:
+      'Expands your Power-Up tray by +1 slot while equipped. Can be equipped onto a full tray without replacing an existing Power-Up.',
+  },
+  POLYCHROME: {
+    edition: 'POLYCHROME',
+    name: 'POLYCHROME',
+    badge: 'POLYCHROME',
+    color: '#FF2A55',
+    description:
+      'Whenever an opponent targets you with an aggressive card (including via MIRROR), force that attacker to discard 1 random card from their hand.',
+  },
+  MONOCHROME: {
+    edition: 'MONOCHROME',
+    name: 'MONOCHROME',
+    badge: 'MONOCHROME',
+    color: '#F8FAFC',
+    description:
+      'Whenever this Power-Up triggers its own ability (including 1-use triggers right before exile), immediately draw +2 cards.',
+  },
+};
+
+export interface PowerUpInstance {
+  id: PowerUpId;
+  edition: PowerUpEdition;
+}
+
 export const ALL_POWER_UP_IDS = [
   // Existing 24 (updated for v4.0 compatibility)
   'BLAST_VEST',

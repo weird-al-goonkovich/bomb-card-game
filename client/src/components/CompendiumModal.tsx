@@ -1,17 +1,21 @@
 import React, { useState } from 'react';
 import {
   ALL_CARD_TYPES,
+  ALL_POWER_UP_EDITIONS,
   ALL_POWER_UP_IDS,
   CARD_METADATA,
   GROUP_LABELS,
+  POWER_UP_EDITION_METADATA,
   POWER_UP_METADATA,
   RARITY_COLORS,
   type CardType,
+  type PowerUpEdition,
   type PowerUpId,
 } from '@bomb/shared';
 import { CardArtwork } from './CardArtwork';
 import { PowerUpArtwork } from './PowerUpArtwork';
 import { CardMotion } from './CardMotion';
+import { audioEngine } from '../audio/AudioEngine';
 
 interface CompendiumModalProps {
   onClose: () => void;
@@ -21,9 +25,11 @@ export const CompendiumModal: React.FC<CompendiumModalProps> = ({ onClose }) => 
   const [tab, setTab] = useState<'CARDS' | 'POWERUPS'>('CARDS');
   const [selectedCard, setSelectedCard] = useState<CardType>('BOMB');
   const [selectedPowerUp, setSelectedPowerUp] = useState<PowerUpId>('BLAST_VEST');
+  const [previewEdition, setPreviewEdition] = useState<PowerUpEdition>('BASE');
 
   const cardMeta = CARD_METADATA[selectedCard];
   const puMeta = POWER_UP_METADATA[selectedPowerUp];
+  const edMeta = POWER_UP_EDITION_METADATA[previewEdition];
 
   return (
     <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/85 p-3 sm:p-6">
@@ -157,6 +163,34 @@ export const CompendiumModal: React.FC<CompendiumModalProps> = ({ onClose }) => 
               </>
             ) : (
               <>
+                {/* Edition Shader Preview Toggle Strip */}
+                <div className="mb-3 flex flex-wrap justify-center gap-1">
+                  {ALL_POWER_UP_EDITIONS.map((ed) => {
+                    const em = POWER_UP_EDITION_METADATA[ed];
+                    const active = previewEdition === ed;
+                    return (
+                      <button
+                        key={ed}
+                        type="button"
+                        onClick={() => {
+                          setPreviewEdition(ed);
+                          if (ed === 'BASE') audioEngine.hoverTick();
+                          else audioEngine.playEditionSfx(ed);
+                        }}
+                        style={{
+                          borderColor: active ? em.color : '#2B2B3D',
+                          color: active ? em.color : '#94A3B8',
+                        }}
+                        className={`border-2 bg-[#101018] px-2 py-1 font-pixel text-[6px] ${
+                          active ? 'ring-1 ring-white' : 'hover:border-slate-500'
+                        }`}
+                      >
+                        {ed}
+                      </button>
+                    );
+                  })}
+                </div>
+
                 <CardMotion
                   holo
                   sheenTier={
@@ -167,7 +201,11 @@ export const CompendiumModal: React.FC<CompendiumModalProps> = ({ onClose }) => 
                       : 'GLOSS'
                   }
                 >
-                  <PowerUpArtwork id={selectedPowerUp} scale={3} />
+                  <PowerUpArtwork
+                    id={selectedPowerUp}
+                    edition={previewEdition}
+                    scale={3}
+                  />
                 </CardMotion>
                 <div className="mt-4 w-full space-y-2 text-left">
                   <div className="flex items-center justify-between">
@@ -191,9 +229,26 @@ export const CompendiumModal: React.FC<CompendiumModalProps> = ({ onClose }) => 
                   <p className="font-retro text-lg leading-snug text-slate-100">
                     {puMeta.description}
                   </p>
-                  <div className="border-t border-[#232333] pt-2 font-retro text-base text-[#FFD700]">
-                    UNIQUE PER MATCH — PERMANENTLY EXILED IF REPLACED OR USED UP.
-                  </div>
+                  {previewEdition !== 'BASE' ? (
+                    <div
+                      className="border-2 bg-[#0E0B1A] p-2"
+                      style={{ borderColor: edMeta.color }}
+                    >
+                      <div
+                        className="font-pixel text-[7px]"
+                        style={{ color: edMeta.color }}
+                      >
+                        EDITION BONUS — {edMeta.badge}
+                      </div>
+                      <p className="mt-0.5 font-retro text-base leading-snug text-slate-100">
+                        {edMeta.description}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="border-t border-[#232333] pt-2 font-retro text-base text-[#FFD700]">
+                      UNIQUE PER MATCH — PERMANENTLY EXILED IF REPLACED OR USED UP.
+                    </div>
+                  )}
                 </div>
               </>
             )}

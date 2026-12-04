@@ -53,7 +53,7 @@ app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     game: 'BOMB!',
-    version: '4.0.2',
+    version: '4.1.0',
     rooms: rooms.size,
     timestamp: Date.now(),
   });
@@ -158,12 +158,13 @@ function createRoomRecord(roomCode: string): RoomRecord {
       onDeckReshuffled: (count, message) => {
         io.to(roomCode).emit('deck:reshuffled', { count, message });
       },
-      onPowerUpTriggered: (playerId, powerUpId, label, exiled) => {
+      onPowerUpTriggered: (playerId, powerUpId, label, exiled, edition) => {
         io.to(roomCode).emit('powerup:triggered', {
           playerId,
           powerUpId,
           label,
           exiled,
+          edition,
         });
       },
       onBanner: (message, tone) => {
@@ -570,6 +571,8 @@ io.on('connection', (socket) => {
     record.state.drawQueue = [];
     record.state.packQueue = [];
     record.state.bombQueue = [];
+    record.state.excessExileQueue = [];
+    record.state.monochromeActive = false;
     record.state.turnDeadline = null;
     record.state.reactionDeadline = null;
     for (const p of record.state.players) {

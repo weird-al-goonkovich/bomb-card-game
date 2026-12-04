@@ -4,6 +4,7 @@ import {
   ALL_POWER_UP_IDS,
   CARD_METADATA,
   GROUP_LABELS,
+  POWER_UP_EDITION_METADATA,
   POWER_UP_METADATA,
   RARITY_COLORS,
   getRootThreat,
@@ -350,7 +351,7 @@ export const GameTable: React.FC<GameTableProps> = ({
         (o) =>
           o.alive &&
           o.powerUps.length > 0 &&
-          !o.powerUps.includes('FORTIFY')
+          !o.powerUps.some((u) => u.id === 'FORTIFY')
       )
     ) {
       return {
@@ -406,9 +407,9 @@ export const GameTable: React.FC<GameTableProps> = ({
     }
     if (pid === 'MIMIC') {
       if (slotIndex === 0) return 'NO LEFT TARGET (MOVE RIGHT TO COPY)';
-      const leftId = owner.powerUps[slotIndex - 1];
-      return leftId
-        ? `COPIES: ${POWER_UP_METADATA[leftId].name}`
+      const leftInst = owner.powerUps[slotIndex - 1];
+      return leftInst
+        ? `COPIES: ${POWER_UP_METADATA[leftInst.id].name}`
         : 'NO LEFT TARGET';
     }
     if (pid === 'MINIMALIST' && owner.minimalistShield) {
@@ -540,7 +541,7 @@ export const GameTable: React.FC<GameTableProps> = ({
           <span className="border-2 border-[#FFD700]/60 bg-[#1B1404] px-2 py-0.5 font-pixel text-[8px] text-[#FFD700]">
             {gameState.settings.gameMode}
           </span>
-          <span className="font-pixel text-[10px] text-slate-500/75">v4.0.2</span>
+          <span className="font-pixel text-[10px] text-slate-500/75">v4.1</span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -594,7 +595,8 @@ export const GameTable: React.FC<GameTableProps> = ({
             isDraggingTargeted &&
             opp.alive &&
             (draggingCard?.type !== 'POWER_SIPHON' ||
-              (opp.powerUps.length > 0 && !opp.powerUps.includes('FORTIFY')));
+              (opp.powerUps.length > 0 &&
+                !opp.powerUps.some((u) => u.id === 'FORTIFY')));
 
           return (
             <div
@@ -724,12 +726,12 @@ export const GameTable: React.FC<GameTableProps> = ({
                 )}
               </div>
 
-              {/* Opponent 3-Slot Compact Power-Up Tray (Hover Portal Tooltip + Click/Tap 3x Inspector!) */}
+              {/* Opponent Dynamic Power-Up Tray (Supports 3+ NEGATIVE Slots, Hover Portal Tooltip + Click/Tap 3x Inspector!) */}
               {isChaos && opp.alive && (
-                <div className="flex items-center gap-1 border-t border-[#232333] pt-1.5">
-                  {[0, 1, 2].map((slot) => {
-                    const pid = opp.powerUps[slot];
-                    if (!pid) {
+                <div className="flex flex-wrap items-center gap-1 border-t border-[#232333] pt-1.5">
+                  {Array.from({ length: Math.max(3, opp.maxPowerUpSlots || 3) }).map((_, slot) => {
+                    const inst = opp.powerUps[slot];
+                    if (!inst) {
                       return (
                         <div
                           key={slot}
@@ -737,11 +739,14 @@ export const GameTable: React.FC<GameTableProps> = ({
                         />
                       );
                     }
+                    const pid = inst.id;
                     const canSiphonThis =
                       isSiphonPicking &&
                       gameState.pendingChoice?.type === 'POWER_SIPHON_PICK' &&
                       gameState.pendingChoice.targets.some(
-                        (t) => t.playerId === opp.id && t.powerUps.includes(pid)
+                        (t) =>
+                          t.playerId === opp.id &&
+                          t.powerUps.some((u) => u.id === pid)
                       );
                     const liveStatus = getPowerUpLiveStatus(opp, pid, slot);
                     return (
@@ -751,6 +756,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                         onMouseEnter={(e) =>
                           setHoveredPowerUp({
                             powerUpId: pid,
+                            edition: inst.edition,
                             ownerName: opp.name,
                             anchorRect: e.currentTarget.getBoundingClientRect(),
                             liveStatus,
@@ -766,6 +772,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                             audioEngine.hoverTick();
                             setInspectedPowerUp({
                               powerUpId: pid,
+                              edition: inst.edition,
                               ownerName: opp.name,
                               liveStatus,
                             });
@@ -777,7 +784,12 @@ export const GameTable: React.FC<GameTableProps> = ({
                             : ''
                         }`}
                       >
-                        <PowerUpArtwork id={pid} size={40} />
+                        <PowerUpArtwork
+                          id={pid}
+                          edition={inst.edition}
+                          showEditionBadge={false}
+                          size={40}
+                        />
                       </button>
                     );
                   })}
@@ -1204,7 +1216,9 @@ export const GameTable: React.FC<GameTableProps> = ({
             {isChaos && (
               <div className="space-y-1">
                 <div className="flex items-center justify-between font-pixel text-[7px] text-[#FFD700]">
-                  <span>POWER-UPS ({me?.powerUps.length ?? 0}/3)</span>
+                  <span>
+                    SLOTS: {me?.powerUps.length ?? 0} / {me?.maxPowerUpSlots ?? 3}
+                  </span>
                   {gameState.bombRadarAlert && (
                     <span className="animate-pulse bg-gradient-to-r from-[#FFD700] to-[#FF2A55] bg-clip-text text-transparent">
                       BOMB ON TOP - READY TO DRAW
@@ -1212,9 +1226,9 @@ export const GameTable: React.FC<GameTableProps> = ({
                   )}
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {[0, 1, 2].map((slot) => {
-                    const pid = me?.powerUps[slot];
-                    if (!pid) {
+                  {Array.from({ length: Math.max(3, me?.maxPowerUpSlots ?? 3) }).map((_, slot) => {
+                    const inst = me?.powerUps[slot];
+                    if (!inst) {
                       return (
                         <div
                           key={slot}
@@ -1226,6 +1240,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                         </div>
                       );
                     }
+                    const pid = inst.id;
                     const pm = POWER_UP_METADATA[pid];
                     const isRadarAlert =
                       pid === 'BOMB_RADAR' && gameState.bombRadarAlert;
@@ -1235,7 +1250,9 @@ export const GameTable: React.FC<GameTableProps> = ({
                         c.playerId === gameState.myId && c.powerUpId === pid
                     );
                     const sheenClass =
-                      pm.rarity === 'RARE'
+                      inst.edition !== 'BASE'
+                        ? ''
+                        : pm.rarity === 'RARE'
                         ? 'sheen-polychrome'
                         : pm.rarity === 'UNCOMMON'
                         ? 'sheen-holo'
@@ -1270,13 +1287,6 @@ export const GameTable: React.FC<GameTableProps> = ({
                             : { rotate: 0, scale: 1 }
                         }
                         transition={{ duration: 0.45 }}
-                        title={
-                          isMimicNoLeft
-                            ? 'MIMIC: NO LEFT TARGET (DRAG RIGHT TO COPY)'
-                            : isRadarAlert
-                            ? 'BOMB ON TOP - READY TO DRAW'
-                            : `${pm.name}: ${pm.description}`
-                        }
                         className={`relative flex cursor-grab flex-col items-center justify-between bg-[#101018] p-1 text-center active:cursor-grabbing ${sheenClass} ${
                           isRadarAlert
                             ? 'animate-pulse ring-2 ring-[#FFD700] shadow-[0_0_16px_rgba(255,42,85,0.8)]'
@@ -1294,6 +1304,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                             if (!me) return;
                             setHoveredPowerUp({
                               powerUpId: pid,
+                              edition: inst.edition,
                               ownerName: me.name,
                               anchorRect: e.currentTarget.getBoundingClientRect(),
                               liveStatus: getPowerUpLiveStatus(me, pid, slot),
@@ -1306,13 +1317,18 @@ export const GameTable: React.FC<GameTableProps> = ({
                             audioEngine.hoverTick();
                             setInspectedPowerUp({
                               powerUpId: pid,
+                              edition: inst.edition,
                               ownerName: me.name,
                               liveStatus: getPowerUpLiveStatus(me, pid, slot),
                             });
                           }}
                           className="cursor-pointer"
                         >
-                          <PowerUpArtwork id={pid} size={62} />
+                          <PowerUpArtwork
+                            id={pid}
+                            edition={inst.edition}
+                            size={62}
+                          />
                         </button>
                         {pm.isActive && (
                           <button
@@ -1518,14 +1534,19 @@ export const GameTable: React.FC<GameTableProps> = ({
               </div>
             ) : (
               <div className="mt-3 grid max-h-72 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
-                {gameState.exiledPowerUps.map((pid, i) => (
+                {gameState.exiledPowerUps.map((inst, i) => (
                   <div
-                    key={`${pid}-${i}`}
+                    key={`${inst.id}-${i}`}
                     className="flex items-center gap-2 border border-[#3A1E26] bg-[#140A0D] p-2 opacity-75"
                   >
-                    <PowerUpArtwork id={pid} size={36} />
+                    <PowerUpArtwork
+                      id={inst.id}
+                      edition={inst.edition}
+                      showEditionBadge={false}
+                      size={36}
+                    />
                     <span className="truncate font-pixel text-[7px] text-[#FF8CA3]">
-                      {POWER_UP_METADATA[pid].name}
+                      {POWER_UP_METADATA[inst.id].name}
                     </span>
                   </div>
                 ))}
@@ -1595,17 +1616,18 @@ export const GameTable: React.FC<GameTableProps> = ({
                           TARGET: {getPlayerName(t.playerId)}
                         </div>
                         <div className="mt-3 flex flex-wrap justify-center gap-4">
-                          {t.powerUps.map((pid) => {
-                            const pm = POWER_UP_METADATA[pid];
+                          {t.powerUps.map((inst) => {
+                            const pm = POWER_UP_METADATA[inst.id];
+                            const em = POWER_UP_EDITION_METADATA[inst.edition];
                             return (
                               <button
-                                key={pid}
+                                key={inst.id}
                                 type="button"
                                 onClick={() => {
                                   audioEngine.snapPlay();
                                   onSubmitChoice({
                                     targetId: t.playerId,
-                                    powerUpId: pid,
+                                    powerUpId: inst.id,
                                   });
                                 }}
                                 className="flex w-48 flex-col items-center gap-2 border-2 bg-[#101018] p-2.5 text-left transition-transform hover:-translate-y-1.5 hover:brightness-115"
@@ -1613,7 +1635,11 @@ export const GameTable: React.FC<GameTableProps> = ({
                                   borderColor: RARITY_COLORS[pm.rarity],
                                 }}
                               >
-                                <PowerUpArtwork id={pid} scale={2} />
+                                <PowerUpArtwork
+                                  id={inst.id}
+                                  edition={inst.edition}
+                                  scale={2}
+                                />
                                 <div className="w-full space-y-1 border-t border-[#232333] pt-1.5">
                                   <div className="flex items-center justify-between gap-1">
                                     <span
@@ -1629,9 +1655,28 @@ export const GameTable: React.FC<GameTableProps> = ({
                                       {pm.rarity}
                                     </span>
                                   </div>
+                                  {inst.edition !== 'BASE' && (
+                                    <div
+                                      className="border px-1.5 py-0.5 font-pixel text-[6px]"
+                                      style={{
+                                        borderColor: em.color,
+                                        color: em.color,
+                                      }}
+                                    >
+                                      {em.badge}
+                                    </div>
+                                  )}
                                   <p className="font-retro text-base leading-snug text-slate-200">
                                     {pm.description}
                                   </p>
+                                  {inst.edition !== 'BASE' && (
+                                    <p
+                                      className="font-retro text-sm leading-snug"
+                                      style={{ color: em.color }}
+                                    >
+                                      EDITION: {em.description}
+                                    </p>
+                                  )}
                                 </div>
                               </button>
                             );
@@ -1646,23 +1691,58 @@ export const GameTable: React.FC<GameTableProps> = ({
               {gameState.pendingChoice.type === 'POWER_SIPHON_REPLACE' && (
                 <div className="space-y-4">
                   <h3 className="font-pixel text-xs text-[#FF2A55]">
-                    TRAY FULL (3/3) - PERMANENTLY EXILE 1 POWER-UP TO EQUIP{' '}
-                    {POWER_UP_METADATA[gameState.pendingChoice.stolenPowerUpId].name}
+                    TRAY FULL - PERMANENTLY EXILE 1 POWER-UP TO EQUIP{' '}
+                    {POWER_UP_METADATA[gameState.pendingChoice.stolenPowerUp.id].name}
                   </h3>
                   <div className="flex flex-wrap gap-2.5">
-                    {(me?.powerUps ?? []).map((cid) => (
+                    {(me?.powerUps ?? []).map((cInst) => (
                       <button
-                        key={cid}
+                        key={cInst.id}
                         type="button"
                         onClick={() => {
                           audioEngine.exileShatter();
-                          onSubmitChoice({ replacePowerUpId: cid });
+                          onSubmitChoice({ replacePowerUpId: cInst.id });
                         }}
                         className="flex items-center gap-2 border-2 border-[#FF2A55] bg-[#260911] px-3 py-2 text-left hover:brightness-125"
                       >
-                        <PowerUpArtwork id={cid} size={46} />
+                        <PowerUpArtwork
+                          id={cInst.id}
+                          edition={cInst.edition}
+                          size={46}
+                        />
                         <span className="font-pixel text-[8px] text-white">
-                          EXILE {POWER_UP_METADATA[cid].name}
+                          EXILE {POWER_UP_METADATA[cInst.id].name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {gameState.pendingChoice.type === 'EXILE_EXCESS_POWERUP' && (
+                <div className="space-y-4">
+                  <h3 className="font-pixel text-xs text-[#A855F7]">
+                    NEGATIVE SLOT LOST - EXILE {gameState.pendingChoice.excessCount}{' '}
+                    POWER-UP(S) DOWN TO {gameState.pendingChoice.maxSlots} SLOTS
+                  </h3>
+                  <div className="flex flex-wrap gap-2.5">
+                    {(me?.powerUps ?? []).map((cInst) => (
+                      <button
+                        key={cInst.id}
+                        type="button"
+                        onClick={() => {
+                          audioEngine.exileShatter();
+                          onSubmitChoice({ replacePowerUpId: cInst.id });
+                        }}
+                        className="flex items-center gap-2 border-2 border-[#A855F7] bg-[#1B0B2E] px-3 py-2 text-left hover:brightness-125"
+                      >
+                        <PowerUpArtwork
+                          id={cInst.id}
+                          edition={cInst.edition}
+                          size={46}
+                        />
+                        <span className="font-pixel text-[8px] text-white">
+                          EXILE {POWER_UP_METADATA[cInst.id].name}
                         </span>
                       </button>
                     ))}

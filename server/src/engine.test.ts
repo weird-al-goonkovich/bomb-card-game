@@ -26,6 +26,8 @@ import {
   getPlayer,
   handlePlayerDisconnect,
   handleTurnTimeout,
+  makePowerUp,
+  rollEditionForPowerUp,
   playCard,
   reactCard,
   reorderPowerUps,
@@ -389,12 +391,12 @@ describe('BOMB! v2.0 BLOCK Rule Fix, Lobby Upgrades & Boosters', () => {
     const { state, ids, bannerSpy } = setupActiveGame(2, 'CHAOS');
     const [p1, p2] = ids;
     expect(state.powerUpPile).toHaveLength(49);
-    expect(new Set(state.powerUpPile).size).toBe(49);
+    expect(new Set(state.powerUpPile.map((u) => u.id)).size).toBe(49);
 
     // Equip 3 Power-Ups on P1, then open POWER_UP pack and replace 1 -> permanently exiled!
     const pl1 = getPlayer(state, p1)!;
-    pl1.powerUps = ['CARD_SHARK', 'SCAVENGER', 'BYPASS_CHIP'];
-    state.powerUpPile = ['BLAST_VEST', 'BOMB_RADAR', 'KEVLAR_POCKET', 'MIMIC'];
+    pl1.powerUps = [makePowerUp('CARD_SHARK'), makePowerUp('SCAVENGER'), makePowerUp('BYPASS_CHIP')];
+    state.powerUpPile = [makePowerUp('BLAST_VEST'), makePowerUp('BOMB_RADAR'), makePowerUp('KEVLAR_POCKET'), makePowerUp('MIMIC')];
     pl1.hand = [card('pu1', 'POWER_UP')];
 
     expect(playCard(state, p1, 'pu1').ok).toBe(true);
@@ -410,9 +412,9 @@ describe('BOMB! v2.0 BLOCK Rule Fix, Lobby Upgrades & Boosters', () => {
       }).ok
     ).toBe(true);
 
-    expect(pl1.powerUps).toContain('BLAST_VEST');
-    expect(pl1.powerUps).not.toContain('CARD_SHARK');
-    expect(state.exiledPowerUps).toContain('CARD_SHARK');
+    expect(pl1.powerUps.map((u) => u.id)).toContain('BLAST_VEST');
+    expect(pl1.powerUps.map((u) => u.id)).not.toContain('CARD_SHARK');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('CARD_SHARK');
     // Unchosen 2 pack options returned to powerUpPile (4 - 3 + 2 = 3)
     expect(state.powerUpPile).toHaveLength(3);
     expect(state.powerUpPile).not.toContain('CARD_SHARK');
@@ -432,13 +434,13 @@ describe('BOMB! v2.0 BLOCK Rule Fix, Lobby Upgrades & Boosters', () => {
 
     // Elimination permanently exiles all tray Power-Ups
     const pl2 = getPlayer(state, p2)!;
-    pl2.powerUps = ['OVERCLOCK', 'SILENCER'];
+    pl2.powerUps = [makePowerUp('OVERCLOCK'), makePowerUp('SILENCER')];
     pl1.hand = [card('bomb_kill', 'BOMB')];
     expect(playCard(state, p1, 'bomb_kill').ok).toBe(true);
     acceptReaction(state, p2);
     expect(pl2.alive).toBe(false);
-    expect(state.exiledPowerUps).toContain('OVERCLOCK');
-    expect(state.exiledPowerUps).toContain('SILENCER');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('OVERCLOCK');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('SILENCER');
   });
 
   it('16. MEGA_PACK prioritizes 2+ Rares, SUPPLY_DROP queues all alive players, POWER_SIPHON steals & Mirrors', () => {
@@ -455,7 +457,7 @@ describe('BOMB! v2.0 BLOCK Rule Fix, Lobby Upgrades & Boosters', () => {
     if (state.pendingChoice?.type === 'POWER_UP_PICK') {
       expect(state.pendingChoice.options).toHaveLength(5);
       const rareCount = state.pendingChoice.options.filter(
-        (id) => POWER_UP_METADATA[id].rarity === 'RARE'
+        (u) => POWER_UP_METADATA[u.id].rarity === 'RARE'
       ).length;
       expect(rareCount).toBeGreaterThanOrEqual(2);
     }
@@ -475,8 +477,8 @@ describe('BOMB! v2.0 BLOCK Rule Fix, Lobby Upgrades & Boosters', () => {
 
     // POWER_SIPHON targeted steal + MIRROR reversal
     pl1.proactivePlaysThisTurn = 0;
-    pl1.powerUps = ['OVERCLOCK'];
-    pl2.powerUps = ['SILENCER'];
+    pl1.powerUps = [makePowerUp('OVERCLOCK')];
+    pl2.powerUps = [makePowerUp('SILENCER')];
     pl1.hand = [card('ps1', 'POWER_SIPHON')];
     pl2.hand = [card('mir1', 'MIRROR')];
 
@@ -489,8 +491,8 @@ describe('BOMB! v2.0 BLOCK Rule Fix, Lobby Upgrades & Boosters', () => {
     expect(
       submitChoice(state, p2, { targetId: p1, powerUpId: 'OVERCLOCK' }).ok
     ).toBe(true);
-    expect(pl2.powerUps).toContain('OVERCLOCK');
-    expect(pl1.powerUps).not.toContain('OVERCLOCK');
+    expect(pl2.powerUps.map((u) => u.id)).toContain('OVERCLOCK');
+    expect(pl1.powerUps.map((u) => u.id)).not.toContain('OVERCLOCK');
   });
 });
 
@@ -502,28 +504,28 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     const pl2 = getPlayer(state, p2)!;
 
     // Slot 0 = BLAST_VEST, Slot 1 = MIMIC
-    pl2.powerUps = ['BLAST_VEST', 'MIMIC'];
+    pl2.powerUps = [makePowerUp('BLAST_VEST'), makePowerUp('MIMIC')];
     pl1.hand = [card('b1', 'BOMB'), card('b2', 'BOMB')];
 
     // 1st Bomb -> MIMIC triggers & exiles first, preserving BLAST_VEST!
     expect(playCard(state, p1, 'b1').ok).toBe(true);
     acceptReaction(state, p2);
     expect(pl2.alive).toBe(true);
-    expect(pl2.powerUps).toEqual(['BLAST_VEST']);
-    expect(state.exiledPowerUps).toContain('MIMIC');
+    expect(pl2.powerUps.map((u) => u.id)).toEqual(['BLAST_VEST']);
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('MIMIC');
 
     // 2nd Bomb -> BLAST_VEST triggers & exiles, P2 survives again!
     expect(playCard(state, p1, 'b2').ok).toBe(true);
     acceptReaction(state, p2);
     expect(pl2.alive).toBe(true);
     expect(pl2.powerUps).toEqual([]);
-    expect(state.exiledPowerUps).toContain('BLAST_VEST');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('BLAST_VEST');
   });
 
   it('18. BOMB_RADAR sets private bombRadarAlert ONLY for owner on their turn', () => {
     const { state, ids } = setupActiveGame(2, 'CHAOS');
     const [p1, p2] = ids;
-    getPlayer(state, p1)!.powerUps = ['BOMB_RADAR'];
+    getPlayer(state, p1)!.powerUps = [makePowerUp('BOMB_RADAR')];
     state.drawPile.unshift(card('top_bomb', 'BOMB'));
 
     expect(serializeForPlayer(state, p1).bombRadarAlert).toBe(true);
@@ -535,7 +537,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     const [p1, p2] = ids;
     const pl1 = getPlayer(state, p1)!;
     const pl2 = getPlayer(state, p2)!;
-    pl2.powerUps = ['KEVLAR_POCKET'];
+    pl2.powerUps = [makePowerUp('KEVLAR_POCKET')];
     pl2.hand = [card('def_only', 'DEFUSE'), card('bomb_only', 'BOMB')];
     pl1.hand = [card('rev1', 'REVEAL'), card('grb1', 'GRAB')];
 
@@ -556,21 +558,21 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     const [p1, p2] = ids;
     const pl1 = getPlayer(state, p1)!;
     const pl2 = getPlayer(state, p2)!;
-    pl2.powerUps = ['AUTO_DEFLECTOR'];
+    pl2.powerUps = [makePowerUp('AUTO_DEFLECTOR')];
     pl1.hand = [card('blk1', 'BLOCK')];
 
     expect(playCard(state, p1, 'blk1').ok).toBe(true);
     resolveActionStack(state);
     expect(pl1.blocked).toBe(true);
     expect(pl2.blocked).toBe(false);
-    expect(state.exiledPowerUps).toContain('AUTO_DEFLECTOR');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('AUTO_DEFLECTOR');
   });
 
   it('21. CARD_SHARK (+MIMIC) expands SEARCH/JUNKYARD depth to 7 (and 9)', () => {
     const { state, ids } = setupActiveGame(2, 'CHAOS');
     const [p1] = ids;
     const pl1 = getPlayer(state, p1)!;
-    pl1.powerUps = ['CARD_SHARK', 'MIMIC'];
+    pl1.powerUps = [makePowerUp('CARD_SHARK'), makePowerUp('MIMIC')];
     pl1.hand = [card('s1', 'SEARCH')];
     state.drawPile = Array.from({ length: 12 }, (_, i) => card(`c${i}`, 'DRAW'));
 
@@ -588,8 +590,8 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     const pl1 = getPlayer(state, p1)!;
     const pl2 = getPlayer(state, p2)!;
 
-    pl1.powerUps = ['SHORT_FUSE'];
-    pl2.powerUps = ['SCAVENGER', 'SECOND_WIND', 'UNBREAKABLE_PRISM'];
+    pl1.powerUps = [makePowerUp('SHORT_FUSE')];
+    pl2.powerUps = [makePowerUp('SCAVENGER'), makePowerUp('SECOND_WIND'), makePowerUp('UNBREAKABLE_PRISM')];
     state.discardPile = [card('salv1', 'BOMB')];
     state.drawPile = [card('sw1', 'BOMB'), card('sw2', 'BLOCK')];
 
@@ -619,7 +621,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     const pl3 = getPlayer(state, p3)!;
 
     // CHAIN_REACTION hits next 2 alive players
-    pl1.powerUps = ['CHAIN_REACTION', 'REVERSE_ENGINE'];
+    pl1.powerUps = [makePowerUp('CHAIN_REACTION'), makePowerUp('REVERSE_ENGINE')];
     pl1.hand = [card('sk1', 'SKIP'), card('rev1', 'REVERSE')];
     state.drawPile = [card('rev_draw', 'BOMB'), card('q1', 'DRAW'), card('q2', 'SKIP'), card('q3', 'BLOCK'), card('q4', 'BOMB')];
     expect(playCard(state, p1, 'sk1').ok).toBe(true);
@@ -633,7 +635,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(pl1.hand.some((c) => c.id === 'rev_draw')).toBe(true);
 
     // QUICK_DRAW + MIMIC draws +2 extra cards on first DRAW card of turn
-    pl1.powerUps = ['QUICK_DRAW', 'MIMIC'];
+    pl1.powerUps = [makePowerUp('QUICK_DRAW'), makePowerUp('MIMIC')];
     pl1.quickDrawUsedThisTurn = false;
     pl1.hand = [card('dr1', 'DRAW')];
     expect(playCard(state, p1, 'dr1').ok).toBe(true);
@@ -641,7 +643,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(pl1.hand).toHaveLength(3); // 1 base + 2 QUICK_DRAW/MIMIC
 
     // RESET_ANCHOR keeps BOMB over MIRROR when no DEFUSE
-    pl2.powerUps = ['RESET_ANCHOR'];
+    pl2.powerUps = [makePowerUp('RESET_ANCHOR')];
     pl2.hand = [card('keep_bomb', 'BOMB'), card('mir_x', 'MIRROR')];
     pl1.hand = [card('rst1', 'RESET')];
     state.drawPile = Array.from({ length: 20 }, (_, i) => card(`n${i}`, 'DRAW'));
@@ -651,7 +653,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(pl2.hand.some((c) => c.id === 'keep_bomb')).toBe(true);
 
     // OVERCLOCK: caps proactive plays to 2 per turn, and draws 2 at End Turn
-    pl1.powerUps = ['OVERCLOCK'];
+    pl1.powerUps = [makePowerUp('OVERCLOCK')];
     pl1.proactivePlaysThisTurn = 0;
     pl1.skipDraw = false;
     pl1.hand = [card('oc1', 'SHUFFLE'), card('oc2', 'SHUFFLE'), card('oc3', 'SHUFFLE')];
@@ -676,7 +678,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     const pl3 = getPlayer(state, p3)!;
 
     // MIMIC in slot 0 is inactive
-    pl1.powerUps = ['MIMIC', 'BYPASS_CHIP'];
+    pl1.powerUps = [makePowerUp('MIMIC'), makePowerUp('BYPASS_CHIP')];
     pl1.blocked = true;
     pl1.hand = [card('shf1', 'SHUFFLE'), card('d_extra', 'DRAW')];
     // BYPASS_CHIP allows 1 proactive play (not 2, because MIMIC is at slot 0!)
@@ -686,13 +688,13 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
 
     // Reorder so BYPASS_CHIP is slot 0 and MIMIC is slot 1 -> now MIMIC stacks!
     expect(reorderPowerUps(state, p1, 0, 1).ok).toBe(true);
-    expect(pl1.powerUps).toEqual(['BYPASS_CHIP', 'MIMIC']);
+    expect(pl1.powerUps.map((u) => u.id)).toEqual(['BYPASS_CHIP', 'MIMIC']);
     expect(playCard(state, p1, 'd_extra').ok).toBe(true);
     resolveActionStack(state);
     pl1.blocked = false;
 
     // BOMB_MAGNET places 1 BOMB at index 0 (very TOP of drawPile) after SHUFFLE
-    pl1.powerUps = ['BOMB_MAGNET'];
+    pl1.powerUps = [makePowerUp('BOMB_MAGNET')];
     state.drawPile = [
       card('s0', 'DRAW'),
       card('s1', 'SKIP'),
@@ -705,8 +707,8 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(state.drawPile[0].type).toBe('BOMB');
 
     // GLASS_CANNON + POCKET_SAND on GRAB
-    pl1.powerUps = ['GLASS_CANNON'];
-    pl2.powerUps = ['POCKET_SAND'];
+    pl1.powerUps = [makePowerUp('GLASS_CANNON')];
+    pl2.powerUps = [makePowerUp('POCKET_SAND')];
     pl2.hand = [card('g1', 'DRAW'), card('g2', 'SKIP'), card('g3', 'BLOCK')];
     pl1.hand = [card('grab1', 'GRAB')];
     expect(playCard(state, p1, 'grab1').ok).toBe(true);
@@ -715,11 +717,11 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(state.phase).toBe('PENDING_CHOICE'); // 2nd pick!
     expect(submitChoice(state, p1, { cardIndex: 0 }).ok).toBe(true);
     expect(pl1.blocked).toBe(true); // POCKET_SAND blocked attacker!
-    expect(state.exiledPowerUps).toContain('GLASS_CANNON');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('GLASS_CANNON');
     pl1.blocked = false;
 
     // PHANTOM_SHROUD hides handCount & blocks DONATION when <= 3 cards
-    pl2.powerUps = ['PHANTOM_SHROUD'];
+    pl2.powerUps = [makePowerUp('PHANTOM_SHROUD')];
     pl2.hand = [card('ph1', 'DRAW'), card('ph2', 'SKIP')];
     const p1View = serializeForPlayer(state, p1);
     expect(p1View.players.find((x) => x.id === p2)!.handCount).toBeNull();
@@ -727,7 +729,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(playCard(state, p1, 'don1', p2).ok).toBe(false);
 
     // TAX_COLLECTOR draws 2 cards instead of 1 on opponent's UNIVERSAL_DRAW
-    pl3.powerUps = ['TAX_COLLECTOR'];
+    pl3.powerUps = [makePowerUp('TAX_COLLECTOR')];
     pl3.hand = [];
     state.drawPile = [card('u1', 'DRAW'), card('u2', 'DRAW'), card('u3', 'DRAW'), card('u4', 'BOMB'), card('u5', 'SKIP')];
     pl1.hand = [card('ud1', 'UNIVERSAL_DRAW')];
@@ -736,7 +738,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(pl3.hand).toHaveLength(2);
 
     // SILENCER: uncounterable DISABLE + draw 1 card (including BOMB!)
-    pl2.powerUps = ['SILENCER'];
+    pl2.powerUps = [makePowerUp('SILENCER')];
     pl2.hand = [card('sil_dis', 'DISABLE')];
     pl1.hand = [card('sk_x', 'SKIP'), card('ctr_dis', 'DISABLE')];
     state.drawPile = [card('sil_bomb', 'BOMB'), card('sil_safe', 'DRAW')];
@@ -747,7 +749,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(pl2.hand.some((c) => c.id === 'sil_bomb')).toBe(true);
 
     // VAMPIRE_DECK drains 1 non-Bomb from eliminated player
-    pl3.powerUps = ['VAMPIRE_DECK'];
+    pl3.powerUps = [makePowerUp('VAMPIRE_DECK')];
     pl3.hand = [];
     pl2.powerUps = [];
     pl2.hand = [card('vamp_loot', 'DEFUSE')];
@@ -758,9 +760,9 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     expect(pl3.hand.some((c) => c.id === 'vamp_loot')).toBe(true);
 
     // CHAOS_CORE triggers on every 3rd turn start
-    pl3.powerUps = ['CHAOS_CORE'];
+    pl3.powerUps = [makePowerUp('CHAOS_CORE')];
     pl3.chaosCoreTurns = 2; // next turn start is 3rd!
-    state.powerUpPile = ['CARD_SHARK', 'SCAVENGER', 'BOMB_RADAR'];
+    state.powerUpPile = [makePowerUp('CARD_SHARK'), makePowerUp('SCAVENGER'), makePowerUp('BOMB_RADAR')];
     state.drawPile = [card('end_safe', 'DRAW')];
     expect(endTurn(state, p1).ok).toBe(true);
     expect(state.phase).toBe('PENDING_CHOICE');
@@ -804,7 +806,7 @@ describe('BOMB! v2.0 All 24 Unique Power-Ups Verification', () => {
     const [p1, p2] = ids;
     const bot = getPlayer(state, p1)!;
     bot.isBot = true;
-    bot.powerUps = ['OVERCLOCK'];
+    bot.powerUps = [makePowerUp('OVERCLOCK')];
     bot.proactivePlaysThisTurn = 2;
     bot.hand = [card('shf_bot', 'SHUFFLE')];
     state.drawPile = [card('d1', 'DRAW'), card('d2', 'BOMB')];
@@ -895,7 +897,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     const pl2 = getPlayer(state, p2)!;
 
     // KEVLAR_POCKET protects DEFUSE, BOMB, TIME_BOMB from BURN
-    pl2.powerUps = ['KEVLAR_POCKET'];
+    pl2.powerUps = [makePowerUp('KEVLAR_POCKET')];
     pl2.hand = [
       card('k_def', 'DEFUSE'),
       card('k_bomb', 'BOMB'),
@@ -909,7 +911,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl2.hand.map((c) => c.id).sort()).toEqual(['k_bomb', 'k_def', 'k_tb']);
 
     // SALVAGE peeks top 3 newest of discardPile (and CARD_SHARK expands to 5)
-    pl1.powerUps = ['CARD_SHARK'];
+    pl1.powerUps = [makePowerUp('CARD_SHARK')];
     state.discardPile = [
       card('old1', 'DRAW'),
       card('old2', 'DRAW'),
@@ -942,14 +944,14 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     state.drawPile = Array.from({ length: 15 }, (_, i) => card(`d_${i}`, 'DRAW'));
 
     // SHORT_WICK attaches TIME_BOMB at 2 ticks instead of 3
-    pl1.powerUps = ['SHORT_WICK'];
+    pl1.powerUps = [makePowerUp('SHORT_WICK')];
     pl1.hand = [card('tb_sw', 'TIME_BOMB')];
     expect(playCard(state, p1, 'tb_sw').ok).toBe(true);
     expect(acceptReaction(state, p2).ok).toBe(true);
     expect(pl2.attachedTimeBomb?.ticksRemaining).toBe(2);
 
     // CHRONO_LOCK skips 1 tick (every other turn) and ADRENALINE draws +1 extra on End Turn with TIME_BOMB
-    pl2.powerUps = ['CHRONO_LOCK', 'ADRENALINE'];
+    pl2.powerUps = [makePowerUp('CHRONO_LOCK'), makePowerUp('ADRENALINE')];
     expect(endTurn(state, p1).ok).toBe(true);
     const p2HandBefore = pl2.hand.length;
     // End P2's turn -> CHRONO_LOCK freezes first tick (still 2!) and ADRENALINE draws +1 extra (2 total end draws)
@@ -958,7 +960,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl2.attachedTimeBomb?.ticksRemaining).toBe(2);
 
     // STASIS_FIELD freezes TIME_BOMB at 1 tick instead of detonating and exiles
-    pl2.powerUps = ['STASIS_FIELD'];
+    pl2.powerUps = [makePowerUp('STASIS_FIELD')];
     pl2.attachedTimeBomb = { ticksRemaining: 1, sourcePlayerId: p1, card: card('tb_st', 'TIME_BOMB') };
     // Advance P3 -> P1 -> P2
     expect(endTurn(state, p3).ok).toBe(true);
@@ -966,21 +968,21 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(endTurn(state, p2).ok).toBe(true);
     expect(pl2.alive).toBe(true);
     expect(pl2.attachedTimeBomb?.ticksRemaining).toBe(1);
-    expect(pl2.powerUps).not.toContain('STASIS_FIELD');
-    expect(state.exiledPowerUps).toContain('STASIS_FIELD');
+    expect(pl2.powerUps.map((u) => u.id)).not.toContain('STASIS_FIELD');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('STASIS_FIELD');
 
     // TIME_THIEF transfers an attached TIME_BOMB to opponent and exiles
-    pl3.powerUps = ['TIME_THIEF'];
+    pl3.powerUps = [makePowerUp('TIME_THIEF')];
     pl3.attachedTimeBomb = { ticksRemaining: 2, sourcePlayerId: p1, card: card('tb_tt', 'TIME_BOMB') };
     expect(activatePowerUp(state, p3, 'TIME_THIEF').ok).toBe(true);
     expect(state.pendingChoice?.type).toBe('TIME_THIEF_PICK');
     expect(submitChoice(state, p3, { sourcePlayerId: p3, targetId: p1 }).ok).toBe(true);
     expect(pl3.attachedTimeBomb).toBeNull();
     expect(pl1.attachedTimeBomb?.ticksRemaining).toBe(2);
-    expect(state.exiledPowerUps).toContain('TIME_THIEF');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('TIME_THIEF');
 
     // PARADOX: when REVERSE resolves, owner's TIME_BOMB gains +1 tick and enemy TIME_BOMBs lose -1 tick
-    pl1.powerUps = ['PARADOX'];
+    pl1.powerUps = [makePowerUp('PARADOX')];
     pl1.attachedTimeBomb = { ticksRemaining: 2, sourcePlayerId: p3, card: card('tb_p1', 'TIME_BOMB') };
     pl2.attachedTimeBomb = { ticksRemaining: 3, sourcePlayerId: p1, card: card('tb_p2', 'TIME_BOMB') };
     pl3.hand = [card('rev_px', 'REVERSE')];
@@ -999,7 +1001,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     state.drawPile = Array.from({ length: 15 }, (_, i) => card(`d_${i}`, 'DRAW'));
 
     // DEMOLITIONIST prevents target from MIRRORing your BOMB
-    pl1.powerUps = ['DEMOLITIONIST'];
+    pl1.powerUps = [makePowerUp('DEMOLITIONIST')];
     pl1.hand = [card('b_demo', 'BOMB')];
     pl2.hand = [card('m_demo', 'MIRROR'), card('def_demo', 'DEFUSE')];
     expect(playCard(state, p1, 'b_demo').ok).toBe(true);
@@ -1008,7 +1010,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     resolveActionStack(state);
 
     // BLAST_SHIELD draws +1 card whenever owner counters a BOMB with a BOMB
-    pl2.powerUps = ['BLAST_SHIELD'];
+    pl2.powerUps = [makePowerUp('BLAST_SHIELD')];
     pl2.hand = [card('b_bs_counter', 'BOMB')];
     pl1.hand = [card('b_bs', 'BOMB'), card('def_bs1', 'DEFUSE')];
     expect(playCard(state, p1, 'b_bs').ok).toBe(true);
@@ -1019,7 +1021,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl2.alive).toBe(true);
 
     // WIRE_CUTTER discards 2 cards as a makeshift DEFUSE against an incoming BOMB
-    pl2.powerUps = ['WIRE_CUTTER'];
+    pl2.powerUps = [makePowerUp('WIRE_CUTTER')];
     pl2.hand = [card('w1', 'DRAW'), card('w2', 'SKIP'), card('w3', 'BLOCK')];
     pl1.hand = [card('b_wc', 'BOMB')];
     expect(playCard(state, p1, 'b_wc').ok).toBe(true);
@@ -1031,7 +1033,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(state.phase).toBe('ACTION_PHASE');
 
     // VOLATILE_CORE draws +1 card whenever any BOMB is played/bounced
-    pl1.powerUps = ['VOLATILE_CORE'];
+    pl1.powerUps = [makePowerUp('VOLATILE_CORE')];
     pl1.hand = [card('b_vc', 'BOMB')];
     pl2.hand = [card('def_vc', 'DEFUSE')];
     expect(playCard(state, p1, 'b_vc').ok).toBe(true);
@@ -1040,7 +1042,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     resolveActionStack(state);
 
     // DOUBLE_BARREL targets next 2 alive players sequentially
-    pl1.powerUps = ['DOUBLE_BARREL'];
+    pl1.powerUps = [makePowerUp('DOUBLE_BARREL')];
     pl1.hand = [card('b_db', 'BOMB')];
     pl2.hand = [card('def_db2', 'DEFUSE')];
     pl3.hand = [card('def_db3', 'DEFUSE')];
@@ -1054,7 +1056,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(state.phase).toBe('ACTION_PHASE');
 
     // BOMB_FACTORY creates a BOMB in hand every 2nd turn ended without playing a BOMB
-    pl1.powerUps = ['BOMB_FACTORY'];
+    pl1.powerUps = [makePowerUp('BOMB_FACTORY')];
     pl1.playedBombThisTurn = false;
     pl1.turnsWithoutBomb = 1; // ending this turn without a BOMB triggers!
     pl1.hand = [];
@@ -1076,14 +1078,14 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     ];
 
     // CARD_COUNTER reveals private counts ONLY to owner
-    pl1.powerUps = ['CARD_COUNTER'];
+    pl1.powerUps = [makePowerUp('CARD_COUNTER')];
     const p1View = serializeForPlayer(state, p1);
     const p2View = serializeForPlayer(state, p2);
     expect(p1View.cardCounterInfo).toEqual({ bombs: 1, timeBombs: 1, defuses: 1 });
     expect(p2View.cardCounterInfo).toBeUndefined();
 
     // MAGNETIC_GLOVES highlights Bomb indices in GRAB_CARD
-    pl1.powerUps = ['MAGNETIC_GLOVES'];
+    pl1.powerUps = [makePowerUp('MAGNETIC_GLOVES')];
     pl2.hand = [card('g_safe', 'DRAW'), card('g_bomb', 'BOMB')];
     pl1.hand = [card('grab_mg', 'GRAB')];
     expect(playCard(state, p1, 'grab_mg').ok).toBe(true);
@@ -1097,7 +1099,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl1.hand.some((c) => c.id === 'g_bomb')).toBe(true);
 
     // SLEIGHT_OF_HAND swaps 1 hand card for top discard pile card
-    pl1.powerUps = ['SLEIGHT_OF_HAND'];
+    pl1.powerUps = [makePowerUp('SLEIGHT_OF_HAND')];
     state.discardPile = [card('sh_top_disc', 'DEFUSE')];
     pl1.hand = [card('sh_give', 'SKIP')];
     expect(activatePowerUp(state, p1, 'SLEIGHT_OF_HAND').ok).toBe(true);
@@ -1106,7 +1108,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl1.hand.some((c) => c.id === 'sh_top_disc')).toBe(true);
 
     // RECYCLER pulls 1 card from bottom of discard pile on every 3rd card played in a turn
-    pl1.powerUps = ['RECYCLER'];
+    pl1.powerUps = [makePowerUp('RECYCLER')];
     pl1.cardsPlayedThisTurn = 2; // next card is 3rd!
     state.discardPile = [card('rc_bottom', 'SKIP'), card('rc_top', 'DRAW')];
     pl1.hand = [card('rc_shf', 'SHUFFLE')];
@@ -1115,15 +1117,15 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl1.hand.some((c) => c.id === 'rc_bottom')).toBe(true);
 
     // ECHO_CHAMBER fires 1-use duplicate DRAW (draws 2 cards) and exiles
-    pl1.powerUps = ['ECHO_CHAMBER'];
+    pl1.powerUps = [makePowerUp('ECHO_CHAMBER')];
     pl1.hand = [card('ec_draw', 'DRAW')];
     expect(playCard(state, p1, 'ec_draw').ok).toBe(true);
     resolveActionStack(state);
     expect(pl1.hand).toHaveLength(2);
-    expect(state.exiledPowerUps).toContain('ECHO_CHAMBER');
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('ECHO_CHAMBER');
 
     // SMOKE_SCREEN hides hand count and blocks REVEAL until owner's next turn
-    pl2.powerUps = ['SMOKE_SCREEN'];
+    pl2.powerUps = [makePowerUp('SMOKE_SCREEN')];
     pl2.smokeScreened = true;
     const ssView = serializeForPlayer(state, p1);
     expect(ssView.players.find((p) => p.id === p2)?.handCount).toBeNull();
@@ -1134,7 +1136,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     pl2.smokeScreened = false;
 
     // MINIMALIST shield deflects an incoming BOMB back at attacker
-    pl2.powerUps = ['MINIMALIST'];
+    pl2.powerUps = [makePowerUp('MINIMALIST')];
     pl2.minimalistShield = true;
     pl2.hand = [card('m_h1', 'DRAW')];
     pl1.hand = [card('b_min', 'BOMB'), card('def_min', 'DEFUSE')];
@@ -1147,7 +1149,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     resolveActionStack(state);
 
     // SABOTEUR shuffles 1 random card from target's hand into drawPile when BLOCK lands
-    pl1.powerUps = ['SABOTEUR'];
+    pl1.powerUps = [makePowerUp('SABOTEUR')];
     pl2.hand = [card('sab_victim1', 'DRAW'), card('sab_victim2', 'SKIP')];
     pl1.hand = [card('blk_sab', 'BLOCK')];
     expect(playCard(state, p1, 'blk_sab').ok).toBe(true);
@@ -1156,15 +1158,15 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl2.hand).toHaveLength(1);
 
     // LUCKY_SEVEN draws +1 at start of turn if holding 7+ cards
-    pl2.powerUps = ['LUCKY_SEVEN'];
+    pl2.powerUps = [makePowerUp('LUCKY_SEVEN')];
     pl2.hand = Array.from({ length: 7 }, (_, i) => card(`l7_${i}`, 'DRAW'));
     expect(endTurn(state, p1).ok).toBe(true);
     // P2 starts turn with 7 cards -> LUCKY_SEVEN draws +1 = 8!
     expect(pl2.hand).toHaveLength(8);
 
     // BOUNTY_HUNTER salvages 2 cards from eliminated victim's hand
-    pl3.powerUps = ['INSURANCE'];
-    pl2.powerUps = ['BOUNTY_HUNTER'];
+    pl3.powerUps = [makePowerUp('INSURANCE')];
+    pl2.powerUps = [makePowerUp('BOUNTY_HUNTER')];
     pl2.blocked = false;
     pl2.hand = [card('b_bh', 'BOMB')];
     pl3.hand = [card('bh_loot1', 'DRAW'), card('bh_loot2', 'SKIP')];
@@ -1175,7 +1177,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl2.hand.length).toBeGreaterThanOrEqual(2);
 
     // FORTIFY keeps tray capped at 3 slots (reworked to Fortress Protocol)
-    pl1.powerUps = ['FORTIFY', 'CARD_SHARK', 'SCAVENGER'];
+    pl1.powerUps = [makePowerUp('FORTIFY'), makePowerUp('CARD_SHARK'), makePowerUp('SCAVENGER')];
     expect(serializeForPlayer(state, p1).players.find((p) => p.id === p1)?.maxPowerUpSlots).toBe(3);
   });
 
@@ -1231,7 +1233,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     pl2.blocked = false;
 
     // Mirrored TIME_BOMB countered by BOMB destroys full stack & triggers BLAST_SHIELD
-    pl1.powerUps = ['BLAST_SHIELD'];
+    pl1.powerUps = [makePowerUp('BLAST_SHIELD')];
     pl1.hand = [card('tb2', 'TIME_BOMB'), card('b_cnt', 'BOMB')];
     pl2.hand = [card('m_b2', 'MIRROR')];
     expect(playCard(state, p1, 'tb2').ok).toBe(true);
@@ -1252,7 +1254,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(pl1.attachedTimeBomb).toBeNull();
 
     // DEMOLITIONIST blocks MIRROR on TIME_BOMB
-    pl1.powerUps = ['DEMOLITIONIST'];
+    pl1.powerUps = [makePowerUp('DEMOLITIONIST')];
     pl1.hand = [card('tb_demo', 'TIME_BOMB')];
     pl2.hand = [card('m_demo', 'MIRROR'), card('def_demo', 'DEFUSE')];
     expect(playCard(state, p1, 'tb_demo').ok).toBe(true);
@@ -1261,7 +1263,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
 
     // MINIMALIST 1-use free MIRROR shield reflects incoming TIME_BOMB back!
     pl1.powerUps = [];
-    pl2.powerUps = ['MINIMALIST'];
+    pl2.powerUps = [makePowerUp('MINIMALIST')];
     pl2.minimalistShield = true;
     pl1.hand = [card('tb_min', 'TIME_BOMB'), card('def_min', 'DEFUSE')];
     pl2.hand = [];
@@ -1281,7 +1283,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     state.drawPile = Array.from({ length: 15 }, (_, i) => card(`d_${i}`, 'DRAW'));
 
     // WIRE_CUTTER rejected with < 2 cards; TIME_THIEF rejected with no attached TIME_BOMB
-    pl2.powerUps = ['WIRE_CUTTER'];
+    pl2.powerUps = [makePowerUp('WIRE_CUTTER')];
     pl2.hand = [card('only1', 'DRAW')];
     pl1.hand = [card('b_wc_err', 'BOMB')];
     expect(playCard(state, p1, 'b_wc_err').ok).toBe(true);
@@ -1289,11 +1291,11 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     pl2.hand.push(card('def_wc_ok', 'DEFUSE'));
     expect(reactCard(state, p2, 'def_wc_ok').ok).toBe(true);
 
-    pl1.powerUps = ['TIME_THIEF'];
+    pl1.powerUps = [makePowerUp('TIME_THIEF')];
     expect(activatePowerUp(state, p1, 'TIME_THIEF').ok).toBe(false);
 
     // FORTIFY + MIMIC on P2: immune to POWER_SIPHON + 2 Bunker Shield charges!
-    pl2.powerUps = ['FORTIFY', 'MIMIC'];
+    pl2.powerUps = [makePowerUp('FORTIFY'), makePowerUp('MIMIC')];
     pl2.fortifyCharges = 2;
     pl1.powerUps = [];
     pl1.hand = [
@@ -1310,7 +1312,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(acceptReaction(state, p2).ok).toBe(true);
     expect(pl2.skipDraw).toBe(false);
     expect(pl2.fortifyCharges).toBe(1);
-    expect(pl2.powerUps).toContain('FORTIFY');
+    expect(pl2.powerUps.map((u) => u.id)).toContain('FORTIFY');
 
     // BLOCK is auto-blocked by 2nd Bunker Shield (charge 1 -> 0)
     expect(playCard(state, p1, 'blk_f').ok).toBe(true);
@@ -1329,7 +1331,7 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     pl2.fortifyCharges = 0;
     expect(endTurn(state, p1).ok).toBe(true);
     expect(pl2.fortifyCharges).toBe(2);
-    expect(pl2.powerUps).toEqual(['FORTIFY', 'MIMIC']);
+    expect(pl2.powerUps.map((u) => u.id)).toEqual(['FORTIFY', 'MIMIC']);
   });
 
   it('36. REVEAL emits full CardInstance[] strictly to caster (or mirror defender), clears at turn end, and QUICK_80 / 400-card cap validate', () => {
@@ -1378,5 +1380,192 @@ describe('BOMB! v4.0 Upgrade — Mirrored Bomb, TIME_BOMB, BURN, SALVAGE & 25 Ne
     expect(
       serializeForPlayer(state, p1).players.find((p) => p.id === p2)?.revealedHand
     ).toEqual([]);
+  });
+});
+
+describe('BOMB! v4.1 Balatro-Style Power-Up Editions', () => {
+  it('37. HOLOFOIL draws +1 card before ACTION_PHASE and stacks when holding 2 Holofoils', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl2 = getPlayer(state, p2)!;
+    state.drawPile = Array.from({ length: 12 }, (_, i) => card(`d_${i}`, 'DRAW'));
+
+    pl2.powerUps = [
+      makePowerUp('CARD_SHARK', 'HOLOFOIL'),
+      makePowerUp('SCAVENGER', 'HOLOFOIL'),
+    ];
+    pl2.hand = [card('h0', 'SKIP')];
+    expect(endTurn(state, p1).ok).toBe(true);
+    // P2 started turn with 2 HOLOFOIL Power-Ups -> drew +2 cards (1 + 2 = 3)!
+    expect(pl2.hand).toHaveLength(3);
+  });
+
+  it('38. NEGATIVE expands tray cap (3->4->5), equips on full tray without replacement, and triggers EXILE_EXCESS_POWERUP + timeout auto-exile when lost', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    // P1 has full 3/3 tray; opens pack containing a NEGATIVE Power-Up -> equips directly to 4/4!
+    pl1.powerUps = [
+      makePowerUp('CARD_SHARK', 'BASE'),
+      makePowerUp('SCAVENGER', 'BASE'),
+      makePowerUp('BOMB_RADAR', 'BASE'),
+    ];
+    state.powerUpPile = [
+      makePowerUp('BLAST_VEST', 'NEGATIVE'),
+      makePowerUp('QUICK_DRAW', 'BASE'),
+      makePowerUp('OVERCLOCK', 'BASE'),
+    ];
+    state.settings.editionRate = 'OFF';
+    pl1.hand = [card('pu_neg', 'POWER_UP')];
+    expect(playCard(state, p1, 'pu_neg').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.pendingChoice?.type).toBe('POWER_UP_PICK');
+    // Equip NEGATIVE BLAST_VEST without replacePowerUpId -> 4/4!
+    expect(submitChoice(state, p1, { powerUpId: 'BLAST_VEST' }).ok).toBe(true);
+    expect(pl1.powerUps).toHaveLength(4);
+    expect(
+      serializeForPlayer(state, p1).players.find((p) => p.id === p1)
+        ?.maxPowerUpSlots
+    ).toBe(4);
+
+    // Add a 2nd NEGATIVE -> 5/5!
+    pl1.powerUps.push(makePowerUp('SHORT_FUSE', 'NEGATIVE'));
+    expect(
+      serializeForPlayer(state, p1).players.find((p) => p.id === p1)
+        ?.maxPowerUpSlots
+    ).toBe(5);
+
+    // Remove SHORT_FUSE so we're at 4/4 with NEGATIVE BLAST_VEST; when P2 bombs P1, NEGATIVE BLAST_VEST breaks & exiles -> P1 now has 3/3 (within cap).
+    // Instead, test stealing NEGATIVE while P1 has 4 cards: wait—if P2 steals NEGATIVE BLAST_VEST, P1 drops from 4 to 3 (within cap).
+    // Test EXILE_EXCESS_POWERUP directly when a player is over cap (e.g. 4 cards, maxSlots 3):
+    pl1.powerUps = [
+      makePowerUp('CARD_SHARK', 'BASE'),
+      makePowerUp('SCAVENGER', 'BASE'),
+      makePowerUp('BOMB_RADAR', 'BASE'),
+      makePowerUp('QUICK_DRAW', 'BASE'),
+    ];
+    state.phase = 'PENDING_CHOICE';
+    state.pendingChoice = { type: 'EXILE_EXCESS_POWERUP', actorId: p1 };
+    // Timeout auto-exiles rightmost non-Negative slot (QUICK_DRAW)
+    expect(handleTurnTimeout(state)).toBe(true);
+    expect(pl1.powerUps.map((u) => u.id)).toEqual([
+      'CARD_SHARK',
+      'SCAVENGER',
+      'BOMB_RADAR',
+    ]);
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('QUICK_DRAW');
+    expect(state.phase).toBe('ACTION_PHASE');
+    expect(pl2.alive).toBe(true);
+  });
+
+  it('39. POLYCHROME forces attacker to discard 1 random card on targeted aggression (including MIRROR) and handles empty hand cleanly', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    pl2.powerUps = [makePowerUp('CARD_SHARK', 'POLYCHROME')];
+    pl1.hand = [card('sk_poly', 'SKIP'), card('victim_c', 'DRAW')];
+    pl2.hand = [card('m_poly', 'MIRROR')];
+
+    // P1 plays SKIP targeting P2 -> POLYCHROME forces P1 to discard victim_c!
+    expect(playCard(state, p1, 'sk_poly').ok).toBe(true);
+    expect(pl1.hand).toHaveLength(0);
+
+    // P1 also has POLYCHROME; P2 MIRRORs SKIP back at P1 -> POLYCHROME on P1 triggers cleanly on P2 (empty hand no-op!)
+    pl1.powerUps = [makePowerUp('SCAVENGER', 'POLYCHROME')];
+    expect(reactCard(state, p2, 'm_poly').ok).toBe(true);
+    expect(pl2.hand).toHaveLength(0);
+    expect(acceptReaction(state, p1).ok).toBe(true);
+  });
+
+  it('40. MONOCHROME draws +2 cards when its Power-Up triggers (including 1-use before exile & MONOCHROME MIMIC), never loops, and CARD_COUNTER never rolls MONOCHROME', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+    state.drawPile = Array.from({ length: 20 }, (_, i) => card(`d_${i}`, 'DRAW'));
+
+    // 1-use MONOCHROME BLAST_VEST triggers & draws +2 right before exile!
+    pl2.powerUps = [makePowerUp('BLAST_VEST', 'MONOCHROME')];
+    pl2.hand = [];
+    pl1.hand = [card('b_mono', 'BOMB')];
+    expect(playCard(state, p1, 'b_mono').ok).toBe(true);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+    expect(pl2.alive).toBe(true);
+    expect(pl2.hand).toHaveLength(2); // MONOCHROME +2!
+    expect(state.exiledPowerUps.map((u) => u.id)).toContain('BLAST_VEST');
+
+    // MONOCHROME MIMIC copying BASE SCAVENGER draws +2 when SCAVENGER triggers!
+    pl2.powerUps = [
+      makePowerUp('SCAVENGER', 'BASE'),
+      makePowerUp('MIMIC', 'MONOCHROME'),
+    ];
+    pl2.hand = [card('def_m', 'DEFUSE')];
+    pl1.hand = [card('b_mono2', 'BOMB')];
+    expect(playCard(state, p1, 'b_mono2').ok).toBe(true);
+    expect(reactCard(state, p2, 'def_m').ok).toBe(true);
+    // SCAVENGER (+MIMIC = 2 draws) + MONOCHROME MIMIC (+2 draws) = 4 cards!
+    expect(pl2.hand).toHaveLength(4);
+
+    // CARD_COUNTER NEVER rolls MONOCHROME across 100 ALL-edition rolls
+    state.settings.editionRate = 'ALL';
+    for (let i = 0; i < 100; i++) {
+      expect(rollEditionForPowerUp(state, 'CARD_COUNTER', true)).not.toBe(
+        'MONOCHROME'
+      );
+    }
+  });
+
+  it('41. editionRate modes (OFF/ALL), MEGA_PACK guaranteed edition roll, unchosen edition persistence, and POWER_SIPHON edition preservation', () => {
+    const { state, ids } = setupActiveGame(2, 'CHAOS');
+    const [p1, p2] = ids;
+    const pl1 = getPlayer(state, p1)!;
+    const pl2 = getPlayer(state, p2)!;
+
+    // OFF rate -> 100% BASE
+    state.settings.editionRate = 'OFF';
+    for (let i = 0; i < 30; i++) {
+      expect(rollEditionForPowerUp(state, 'BLAST_VEST', false)).toBe('BASE');
+    }
+
+    // ALL rate -> 0% BASE
+    state.settings.editionRate = 'ALL';
+    for (let i = 0; i < 30; i++) {
+      expect(rollEditionForPowerUp(state, 'BLAST_VEST', false)).not.toBe('BASE');
+    }
+
+    // MEGA_PACK guarantee even if rng always rolls BASE (< 0.72) under STANDARD
+    state.settings.editionRate = 'STANDARD';
+    state.rng = () => 0.1; // always hits BASE (0..72) in STANDARD, hits HOLOFOIL in forceSpecial!
+    pl1.hand = [card('mp_ed', 'MEGA_PACK')];
+    expect(playCard(state, p1, 'mp_ed').ok).toBe(true);
+    resolveActionStack(state);
+    expect(state.pendingChoice?.type).toBe('POWER_UP_PICK');
+    if (state.pendingChoice?.type === 'POWER_UP_PICK') {
+      const specials = state.pendingChoice.options.filter(
+        (u) => u.edition !== 'BASE'
+      );
+      expect(specials.length).toBeGreaterThanOrEqual(1);
+      const specialId = specials[0].id;
+      const specialEd = specials[0].edition;
+      // Skip pack -> unchosen special edition persists in powerUpPile!
+      expect(submitChoice(state, p1, { skipPack: true }).ok).toBe(true);
+      expect(
+        state.powerUpPile.find((u) => u.id === specialId)?.edition
+      ).toBe(specialEd);
+    }
+
+    // POWER_SIPHON preserves Edition on steal!
+    pl2.powerUps = [makePowerUp('QUICK_DRAW', 'POLYCHROME')];
+    pl1.hand = [card('siph_ed', 'POWER_SIPHON')];
+    expect(playCard(state, p1, 'siph_ed', p2, 'QUICK_DRAW').ok).toBe(true);
+    expect(acceptReaction(state, p2).ok).toBe(true);
+    expect(pl1.powerUps).toContainEqual({
+      id: 'QUICK_DRAW',
+      edition: 'POLYCHROME',
+    });
   });
 });

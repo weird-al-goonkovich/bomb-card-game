@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  POWER_UP_EDITION_METADATA,
   POWER_UP_METADATA,
   RARITY_COLORS,
   type PowerUpId,
+  type PowerUpInstance,
 } from '@bomb/shared';
 import { PowerUpArtwork } from './PowerUpArtwork';
 import { SpriteImage } from './CardArtwork';
@@ -65,8 +67,8 @@ export const BombImpactOverlay: React.FC<{ active: boolean }> = ({
 
 interface BoosterPackModalProps {
   packType: 'POWER_UP' | 'MEGA_PACK' | 'SUPPLY_DROP' | 'CHAOS_CORE';
-  options: PowerUpId[];
-  currentPowerUps: PowerUpId[];
+  options: PowerUpInstance[];
+  currentPowerUps: PowerUpInstance[];
   needsReplace: boolean;
   onEquip: (powerUpId: PowerUpId, replacePowerUpId?: PowerUpId) => void;
   onSkip: () => void;
@@ -116,8 +118,14 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
       ? 'CHAOS CORE FREE PACK'
       : 'POWER-UP BOOSTER PACK';
 
+  const selectedInst = pickedId
+    ? options.find((o) => o.id === pickedId) ?? null
+    : null;
+  const effectiveNeedsReplace =
+    needsReplace && selectedInst?.edition !== 'NEGATIVE';
+
   const canConfirm =
-    pickedId !== null && (!needsReplace || replaceId !== null);
+    pickedId !== null && (!effectiveNeedsReplace || replaceId !== null);
 
   return (
     <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/85 p-4">
@@ -200,8 +208,10 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
           {/* Crisp 2x (142x190) Dramatic Elevation Power-Up Fan */}
           <div className="overflow-visible pb-10 pt-24">
             <div className="flex flex-wrap items-end justify-center gap-5 overflow-visible sm:gap-6">
-              {options.map((pid, idx) => {
+              {options.map((inst, idx) => {
+                const pid = inst.id;
                 const meta = POWER_UP_METADATA[pid];
+                const edMeta = POWER_UP_EDITION_METADATA[inst.edition];
                 const rColor = RARITY_COLORS[meta.rarity];
                 const isSelected = pickedId === pid;
                 const isHovered = hoveredId === pid;
@@ -236,7 +246,11 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
                       setHoveredId((cur) => (cur === pid ? null : cur))
                     }
                     onClick={() => {
-                      audioEngine.powerUpSelectChime();
+                      if (inst.edition !== 'BASE') {
+                        audioEngine.playEditionSfx(inst.edition);
+                      } else {
+                        audioEngine.powerUpSelectChime();
+                      }
                       setPickedId(pid);
                     }}
                     animate={{
@@ -301,7 +315,7 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
                             : 'border-2 border-transparent'
                         }`}
                       >
-                        <PowerUpArtwork id={pid} scale={2} />
+                        <PowerUpArtwork id={pid} edition={inst.edition} scale={2} />
                       </div>
                     </CardMotion>
 
@@ -319,6 +333,17 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
                         {meta.rarity}
                         {meta.oneUse ? ' | 1-USE' : ''}
                       </span>
+                      {inst.edition !== 'BASE' && (
+                        <span
+                          className="mt-0.5 border px-1 py-0.5 font-pixel text-[6px]"
+                          style={{
+                            borderColor: edMeta.color,
+                            color: edMeta.color,
+                          }}
+                        >
+                          {edMeta.badge}
+                        </span>
+                      )}
                     </div>
                   </motion.div>
                 );
@@ -328,33 +353,66 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
 
           {/* Pixel-Framed Detail Bar for Selected Power-Up */}
           <div className="border-2 border-[#FFD700]/70 bg-[#0D0D14] p-4">
-            {pickedId ? (
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className="font-pixel text-xs"
-                      style={{ color: POWER_UP_METADATA[pickedId].color }}
-                    >
-                      {POWER_UP_METADATA[pickedId].name}
-                    </span>
+            {selectedInst ? (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="font-pixel text-xs"
+                    style={{ color: POWER_UP_METADATA[selectedInst.id].color }}
+                  >
+                    {POWER_UP_METADATA[selectedInst.id].name}
+                  </span>
+                  <span
+                    className="border px-1.5 py-0.5 font-pixel text-[7px]"
+                    style={{
+                      borderColor:
+                        RARITY_COLORS[POWER_UP_METADATA[selectedInst.id].rarity],
+                      color:
+                        RARITY_COLORS[POWER_UP_METADATA[selectedInst.id].rarity],
+                    }}
+                  >
+                    {POWER_UP_METADATA[selectedInst.id].rarity}
+                    {POWER_UP_METADATA[selectedInst.id].oneUse ? ' | 1-USE' : ''}
+                  </span>
+                  {selectedInst.edition !== 'BASE' && (
                     <span
                       className="border px-1.5 py-0.5 font-pixel text-[7px]"
                       style={{
                         borderColor:
-                          RARITY_COLORS[POWER_UP_METADATA[pickedId].rarity],
+                          POWER_UP_EDITION_METADATA[selectedInst.edition].color,
                         color:
-                          RARITY_COLORS[POWER_UP_METADATA[pickedId].rarity],
+                          POWER_UP_EDITION_METADATA[selectedInst.edition].color,
                       }}
                     >
-                      {POWER_UP_METADATA[pickedId].rarity}
-                      {POWER_UP_METADATA[pickedId].oneUse ? ' | 1-USE' : ''}
+                      {POWER_UP_EDITION_METADATA[selectedInst.edition].badge}
+                    </span>
+                  )}
+                </div>
+                <p className="font-retro text-lg leading-snug text-slate-100">
+                  {POWER_UP_METADATA[selectedInst.id].description}
+                </p>
+                {selectedInst.edition !== 'BASE' && (
+                  <div
+                    className="border-2 bg-[#0E0B1A] px-3 py-1.5"
+                    style={{
+                      borderColor:
+                        POWER_UP_EDITION_METADATA[selectedInst.edition].color,
+                    }}
+                  >
+                    <span
+                      className="font-pixel text-[7px]"
+                      style={{
+                        color:
+                          POWER_UP_EDITION_METADATA[selectedInst.edition].color,
+                      }}
+                    >
+                      EDITION BONUS:{' '}
+                    </span>
+                    <span className="font-retro text-lg text-slate-100">
+                      {POWER_UP_EDITION_METADATA[selectedInst.edition].description}
                     </span>
                   </div>
-                  <p className="font-retro text-lg leading-snug text-slate-100">
-                    {POWER_UP_METADATA[pickedId].description}
-                  </p>
-                </div>
+                )}
               </div>
             ) : (
               <div className="py-1 text-center font-pixel text-[9px] text-slate-400">
@@ -363,22 +421,22 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
             )}
           </div>
 
-          {needsReplace && (
+          {effectiveNeedsReplace && (
             <div className="mt-4 border-2 border-[#FF2A55] bg-[#260911] p-3.5">
               <div className="font-pixel text-[9px] text-[#FF2A55]">
                 SELECT SLOT TO PERMANENTLY REPLACE (REPLACED POWER-UP IS EXILED FOREVER!)
               </div>
               <div className="mt-3 flex flex-wrap gap-2.5">
-                {currentPowerUps.map((cid) => {
-                  const cm = POWER_UP_METADATA[cid];
-                  const sel = replaceId === cid;
+                {currentPowerUps.map((cInst) => {
+                  const cm = POWER_UP_METADATA[cInst.id];
+                  const sel = replaceId === cInst.id;
                   return (
                     <button
-                      key={cid}
+                      key={cInst.id}
                       type="button"
                       onClick={() => {
                         audioEngine.hoverTick();
-                        setReplaceId(cid);
+                        setReplaceId(cInst.id);
                       }}
                       className={`flex items-center gap-2 border-2 px-3 py-2 text-left ${
                         sel
@@ -386,7 +444,11 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
                           : 'border-[#3A2229] bg-[#140B0F]'
                       }`}
                     >
-                      <PowerUpArtwork id={cid} size={46} />
+                      <PowerUpArtwork
+                        id={cInst.id}
+                        edition={cInst.edition}
+                        size={46}
+                      />
                       <div>
                         <div className="font-pixel text-[8px] text-white">
                           {cm.name}
@@ -415,16 +477,25 @@ export const BoosterPackModal: React.FC<BoosterPackModalProps> = ({
               disabled={!canConfirm}
               onClick={() => {
                 if (!pickedId) return;
-                if (needsReplace && replaceId) {
+                if (effectiveNeedsReplace && replaceId) {
                   audioEngine.exileShatter();
+                } else if (selectedInst && selectedInst.edition !== 'BASE') {
+                  audioEngine.playEditionSfx(selectedInst.edition);
                 } else {
                   audioEngine.powerUpEquipFanfare();
                 }
-                onEquip(pickedId, replaceId ?? undefined);
+                onEquip(
+                  pickedId,
+                  effectiveNeedsReplace ? replaceId ?? undefined : undefined
+                );
               }}
               className="pixel-btn bg-[#241B03] px-5 py-2.5 text-[10px] text-[#FFD700]"
             >
-              {needsReplace ? 'EXILE & EQUIP' : 'EQUIP POWER-UP'}
+              {effectiveNeedsReplace
+                ? 'EXILE & EQUIP'
+                : needsReplace && selectedInst?.edition === 'NEGATIVE'
+                ? 'EQUIP (+1 FREE SLOT)'
+                : 'EQUIP POWER-UP'}
             </button>
           </div>
         </motion.div>

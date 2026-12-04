@@ -36,6 +36,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   maxPlayers: 8,
   reactionTimerSec: 8,
   turnTimerSec: 30,
+  editionRate: 'STANDARD',
 };
 
 export function isBoosterCardType(type: CardType): boolean {
